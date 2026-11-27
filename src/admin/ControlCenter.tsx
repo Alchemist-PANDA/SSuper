@@ -238,13 +238,6 @@ export default function ControlCenter() {
             </div>
           )}
           <button
-            onClick={() => setShowTokenModal(true)}
-            title="Configure Admin Key"
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
-          >
-            <Key size={16} />
-          </button>
-          <button
             onClick={handleLogout}
             title="Log Out"
             className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
@@ -351,47 +344,6 @@ export default function ControlCenter() {
             loadAll();
           }}
         />
-      )}
-
-      {/* Admin Token Modal */}
-      {showTokenModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-3xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-4">
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
-              <Key size={18} className="text-indigo-400" /> Administrative Authentication
-            </h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Enter your platform administrative token. In production, this can also be
-              authenticated transparently via Cloudflare Access identity headers.
-            </p>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Admin Bearer Token
-              </label>
-              <input
-                type="password"
-                value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
-                placeholder="dev-admin-secret-token-change-in-prod"
-                className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm font-mono text-white focus:outline-none focus:border-indigo-500"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                onClick={() => setShowTokenModal(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleSaveToken}
-                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-md shadow-indigo-500/20"
-              >
-                Save Token
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

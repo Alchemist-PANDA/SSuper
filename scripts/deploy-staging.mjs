@@ -29,7 +29,7 @@ validateAccountOutput(whoami);
 run("npm", ["run", "build"], env);
 
 const generatedPath = fileURLToPath(
-  new URL("../dist/ai_super_sales_agent/wrangler.json", import.meta.url),
+  new URL("../dist/ai_super_sales_agent_x_staging/wrangler.json", import.meta.url),
 );
 const generated = JSON.parse(await readFile(generatedPath, "utf8"));
 validateStagingConfig(generated);

@@ -259,7 +259,7 @@ export class SalesAutomationService {
 
   /**
    * Generates the canonical Activepieces flow JSON definition for 1-click import.
-   * Matches the real Google Sheet ID: 1rkprszdvfQJt433_U6fRkelnqzz9pdk0MNPp4WBReAM
+   * Matches the configured Google Sheet schema:
    */
   public static getActivepiecesWorkflowTemplate() {
     return {

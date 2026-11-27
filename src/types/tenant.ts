@@ -220,7 +220,12 @@ export type UpdateBusinessConfigInput = z.infer<typeof UpdateBusinessConfigSchem
 export function toSalesBusinessConfig(tenant: TenantConfig): BusinessConfig {
   return {
     mode: tenant.mode,
-    identity: tenant.identity,
+    identity: {
+      ...tenant.identity,
+      founderContext:
+        (tenant.identity as { founderContext?: string }).founderContext ??
+        tenant.identity.description,
+    },
     welcome: tenant.welcome,
     tiers: tenant.tiers,
     discounts: tenant.discounts,

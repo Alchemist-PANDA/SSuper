@@ -16,6 +16,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import OwnerApp from "./admin";
+import ControlCenter from "./admin/ControlCenter";
 
 interface VisitorSessionData {
   business: BusinessConfig;
@@ -32,9 +33,6 @@ export default function App() {
   // Route to Control Center
   if (path.startsWith("/admin")) {
     return <ControlCenter />;
-  }
-  if (window.location.pathname === "/admin" || window.location.pathname.startsWith("/admin/")) {
-    return <OwnerApp />;
   }
   return <CustomerApp />;
 }

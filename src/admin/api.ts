@@ -23,22 +23,29 @@ export interface PlatformOverview {
   serverTimestamp: string;
 }
 
-export function getAdminToken(): string {
-  return localStorage.getItem("apex_admin_token") || "dev-admin-secret-token-change-in-prod";
+let _memoryToken: string | null = null;
+
+export function getMemoryToken(): string | null {
+  return _memoryToken;
 }
 
-export function setAdminToken(token: string): void {
-  localStorage.setItem("apex_admin_token", token);
+export function setMemoryToken(token: string | null): void {
+  _memoryToken = token ? token.trim() : null;
 }
 
 async function adminFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
-  headers.set("Authorization", `Bearer ${getAdminToken()}`);
+  headers.set("X-Apex-Admin-CSRF", "1");
+
+  const token = getMemoryToken();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
   if (options.body && typeof options.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, { ...options, headers, credentials: "include" });
   if (!res.ok) {
     let errorMsg = `Admin API error (${res.status})`;
     try {
@@ -53,6 +60,56 @@ async function adminFetch<T>(path: string, options: RequestInit = {}): Promise<T
 }
 
 export const adminApi = {
+  async login(token: string): Promise<{ success: boolean; actor: string }> {
+    setMemoryToken(token);
+    const res = await fetch("/api/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ token: token.trim() }),
+    });
+    if (!res.ok) {
+      setMemoryToken(null);
+      let errorMsg = "Invalid administrator token";
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) errorMsg = errJson.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errorMsg);
+    }
+    return res.json();
+  },
+
+  async logout(): Promise<void> {
+    setMemoryToken(null);
+    try {
+      await fetch("/api/admin/logout", {
+        method: "POST",
+        credentials: "include",
+      });
+    } catch {
+      // ignore
+    }
+  },
+
+  async checkAuth(): Promise<{ authenticated: boolean; actor: string }> {
+    try {
+      const res = await fetch("/api/admin/auth-check", {
+        method: "GET",
+        credentials: "include",
+        headers: _memoryToken ? { Authorization: `Bearer ${_memoryToken}` } : {},
+      });
+      if (res.ok) {
+        return res.json();
+      }
+      return { authenticated: false, actor: "" };
+    } catch {
+      return { authenticated: false, actor: "" };
+    }
+  },
+
   getOverview(): Promise<PlatformOverview> {
     return adminFetch<PlatformOverview>("/api/admin/overview");
   },
