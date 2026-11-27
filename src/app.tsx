@@ -3,6 +3,7 @@ import { useAgent } from "agents/react";
 import { useAgentChat } from "@cloudflare/ai-chat/react";
 import type { ChatAgent } from "./server";
 import type { BusinessConfig } from "./config/businessConfig";
+import { resolveTenantSessionEndpoint } from "./runtimeConfig";
 import {
   ArrowClockwise,
   Check,
@@ -48,7 +49,8 @@ function CustomerApp() {
     try {
       localStorage.removeItem("apex_sales_session");
       const urlParams = new URLSearchParams(window.location.search);
-      const response = await fetch("/api/session", {
+      const sessionEndpoint = resolveTenantSessionEndpoint(window.location.pathname);
+      const response = await fetch(sessionEndpoint, {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -79,7 +81,7 @@ function CustomerApp() {
         <div className="xanders-loading-card">
           <div className="xanders-avatar">X</div>
           <div>
-            <h1>Xanders</h1>
+            <h1>AI Super Sales Agent X</h1>
             <p>Opening your private conversation…</p>
           </div>
         </div>

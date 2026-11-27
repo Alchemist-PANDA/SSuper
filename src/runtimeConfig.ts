@@ -123,3 +123,21 @@ export function freshSession(name: string, now = Date.now()): boolean {
   const issued = Number(issuedStr);
   return Number.isFinite(issued) && issued <= now + 60000 && now - issued < 30 * 86400000;
 }
+
+/**
+ * Safely resolves the session initialization API endpoint from a browser pathname.
+ * Maps /b/:slug (and /b/:slug/*) to /api/b/:encodedSlug/session, falling back to /api/session.
+ */
+export function resolveTenantSessionEndpoint(pathname: string): string {
+  const match = pathname.match(/^\/b\/([^/?#]+)/);
+  if (!match || !match[1]) {
+    return "/api/session";
+  }
+  let rawSlug = match[1];
+  try {
+    rawSlug = decodeURIComponent(rawSlug);
+  } catch {
+    // Keep raw segment if malformed percent-encoding
+  }
+  return `/api/b/${encodeURIComponent(rawSlug.trim())}/session`;
+}

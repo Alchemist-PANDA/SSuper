@@ -2,11 +2,12 @@
 
 **Project Directory:** `C:\Users\CGS_Computer\Downloads\Aisales-10-Business`  
 **Release Candidate Status:** **LOCAL REPAIR & VERIFICATION COMPLETE — AWAITING EXPLICIT AUTHORIZATION FOR STAGING SECRET ROTATION & DEPLOYMENT**  
-**Report Date:** 2026-11-27  
+**Report Date:** 2026-11-27
 
 ---
 
 ## 1. Exact Local Git Commit
+
 - **Branch:** `master`
 - **Commit SHA:** `926724683650363110c303c20b459b13aed62ee5` (`9267246`)
 - **Commit Message:** `fix(release-gate): restore AI-10-Sales wrangler.jsonc, Control Center admin/UI fixes, and isolated dependencies`
@@ -16,6 +17,7 @@
 ---
 
 ## 2. Corrected Wrangler Configuration Summary
+
 Repaired `wrangler.jsonc`, `scripts/staging_guard.mjs`, `scripts/deploy-staging.mjs`, and `tests/staging_guard.test.mjs` so that all deployment targets, guards, and bindings reference **only** AI-10-Sales resources:
 
 - **Cloudflare Account ID:** `79035b9e8ef2ec2993eec4c5dd11c62d`
@@ -32,19 +34,20 @@ Repaired `wrangler.jsonc`, `scripts/staging_guard.mjs`, `scripts/deploy-staging.
 
 ## 3. Verified Resource Binding Matrix (Redacted)
 
-| Binding / Setting | Repaired Local Staging (`dist/ai_super_sales_agent_x_staging/wrangler.json` & `--dry-run`) | Live Running Staging (`ai-super-sales-agent-x-staging`) | Parity Status |
-| :--- | :--- | :--- | :---: |
-| **Account ID** | `79035b9e8ef2ec2993eec4c5dd11c62d` | `79035b9e8ef2ec2993eec4c5dd11c62d` | MATCH |
-| **Worker Name** | `ai-super-sales-agent-x-staging` | `ai-super-sales-agent-x-staging` (Version `208babe2-1a00-4e31-a716-5b0a30f1105e`) | MATCH |
-| **D1 Binding (`DB`)** | `ai-sales-registry-staging` (`a3cc7e89-6d6e-493d-9413-efccd958a1ab`) | `ai-sales-registry-staging` (`a3cc7e89-6d6e-493d-9413-efccd958a1ab`) | MATCH |
-| **Durable Object** | `ChatAgent` (`new_sqlite_classes: ["ChatAgent"]`) | `ChatAgent` | MATCH |
-| **Workers AI** | `AI` (`remote: true`), `@cf/zai-org/glm-4.7-flash` | `AI` (`remote: true`), `@cf/zai-org/glm-4.7-flash` | MATCH |
-| **Worker Secrets** | *Not stored in `wrangler.jsonc` or `dist/`* | `ADMIN_TOKEN`, `GOOGLE_CLOUD_CREDENTIALS`, `SESSION_SECRET` (set on Cloudflare) | MATCH (Redacted) |
-| **Non-Secret Vars** | `CRM_PROVIDER="sheets"`, `GOOGLE_LEADS_TAB="Leads"`, `GOOGLE_EVENTS_TAB="Sales Events"`, `CRM_MAX_ROWS="1000"`, `SESSIONS_PER_MINUTE="100"`, `MESSAGES_PER_DAY="5000"`, `SYNC_BATCHES_PER_MINUTE="30"` | Active multi-tenant staging runtime | MATCH |
+| Binding / Setting     | Repaired Local Staging (`dist/ai_super_sales_agent_x_staging/wrangler.json` & `--dry-run`)                                                                                                             | Live Running Staging (`ai-super-sales-agent-x-staging`)                           |  Parity Status   |
+| :-------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------- | :--------------: |
+| **Account ID**        | `79035b9e8ef2ec2993eec4c5dd11c62d`                                                                                                                                                                     | `79035b9e8ef2ec2993eec4c5dd11c62d`                                                |      MATCH       |
+| **Worker Name**       | `ai-super-sales-agent-x-staging`                                                                                                                                                                       | `ai-super-sales-agent-x-staging` (Version `208babe2-1a00-4e31-a716-5b0a30f1105e`) |      MATCH       |
+| **D1 Binding (`DB`)** | `ai-sales-registry-staging` (`a3cc7e89-6d6e-493d-9413-efccd958a1ab`)                                                                                                                                   | `ai-sales-registry-staging` (`a3cc7e89-6d6e-493d-9413-efccd958a1ab`)              |      MATCH       |
+| **Durable Object**    | `ChatAgent` (`new_sqlite_classes: ["ChatAgent"]`)                                                                                                                                                      | `ChatAgent`                                                                       |      MATCH       |
+| **Workers AI**        | `AI` (`remote: true`), `@cf/zai-org/glm-4.7-flash`                                                                                                                                                     | `AI` (`remote: true`), `@cf/zai-org/glm-4.7-flash`                                |      MATCH       |
+| **Worker Secrets**    | _Not stored in `wrangler.jsonc` or `dist/`_                                                                                                                                                            | `ADMIN_TOKEN`, `GOOGLE_CLOUD_CREDENTIALS`, `SESSION_SECRET` (set on Cloudflare)   | MATCH (Redacted) |
+| **Non-Secret Vars**   | `CRM_PROVIDER="sheets"`, `GOOGLE_LEADS_TAB="Leads"`, `GOOGLE_EVENTS_TAB="Sales Events"`, `CRM_MAX_ROWS="1000"`, `SESSIONS_PER_MINUTE="100"`, `MESSAGES_PER_DAY="5000"`, `SYNC_BATCHES_PER_MINUTE="30"` | Active multi-tenant staging runtime                                               |      MATCH       |
 
 ---
 
 ## 4. Configuration & Code Drift Findings Resolved
+
 1. **`wrangler.jsonc`:** Previously held Xanders single-tenant config; now matches `ai-super-sales-agent-x-staging` and `ai-sales-registry-staging`.
 2. **`scripts/staging_guard.mjs` & `scripts/deploy-staging.mjs`:** Previously validated Xanders worker names and `dist/ai_super_sales_agent/wrangler.json`; now enforce AI-10-Sales staging invariants and reject Xanders targets.
 3. **`src/app.tsx`:** Was missing `import ControlCenter from "./admin/ControlCenter";`, which previously caused `ControlCenter` to be undefined at runtime and omitted from the Vite client bundle (`495 kB` -> `701.78 kB` after fix).
@@ -56,6 +59,7 @@ Repaired `wrangler.jsonc`, `scripts/staging_guard.mjs`, `scripts/deploy-staging.
 ---
 
 ## 5. Local Test & Build Verification Results
+
 - **`npm run format` (`oxfmt --write .`):** Passed (106 files formatted, 0 errors).
 - **`npm run lint` (`oxlint src/`):** Passed (`0` errors, `11` non-blocking warnings).
 - **`npx tsc --noEmit`:** `0` errors across all `src/` files. (Note: legacy unused benchmark scripts under `tests/*.ts` report `Timeout` vs `number` type errors; they are not part of `npm test`.)
@@ -68,6 +72,7 @@ Repaired `wrangler.jsonc`, `scripts/staging_guard.mjs`, `scripts/deploy-staging.
 ---
 
 ## 6. Local Control Center Browser Test Results (Local-Only, Not Live Staging)
+
 Executed via `scratch/run_local_admin_qa.mjs` against `vite dev` (`http://127.0.0.1:5173/admin`) after initializing local `.wrangler/state` D1 with `npx wrangler d1 execute ai-sales-registry-staging --local --file=./src/db/schema.sql` and temporary `.dev.vars` (cleaned up in `finally`):
 
 - **Server Readiness Poll (`/api/health`):** Passed (`serverReady: true`).
@@ -81,6 +86,7 @@ Executed via `scratch/run_local_admin_qa.mjs` against `vite dev` (`http://127.0.
 ---
 
 ## 7. Administrator Credential Mismatch Diagnosis
+
 - **Auth Code Status:** `checkAdminAuth` in `src/server.ts` supports (1) Cloudflare Access JWT (`CF_ACCESS_AUD` is **not** configured on `ai-super-sales-agent-x-staging`), (2) `Authorization: Bearer <ADMIN_TOKEN>`, and (3) `apex_admin_session` HttpOnly cookie via `POST /api/admin/login`.
 - **Root Cause:** `POST /api/admin/login` on live staging returned `401 {"error":"Invalid administrator token"}` for `.staging_admin_token`. Because `browser_sandbox/references/staging_admin_token.txt` was saved at `2026-11-21 00:10 +05:00` (`2026-11-20T19:10Z`) and staging `ADMIN_TOKEN` was rotated afterward before the original directory was lost, **the locally recovered `.staging_admin_token` is outdated**.
 - **Safe Rotation Procedure (Requires Owner Authorization):**
@@ -92,7 +98,9 @@ Executed via `scratch/run_local_admin_qa.mjs` against `vite dev` (`http://127.0.
 ---
 
 ## 8. Remaining Live Staging Admin Tests (Blocked Pending Authorization)
+
 Once `ADMIN_TOKEN` is rotated and the repaired staging bundle is deployed:
+
 1. Authenticated Playwright Control Center QA against `https://ai-super-sales-agent-x-staging.city-science-academy-digital-campus.workers.dev/admin` (all tabs, wizard, config editor).
 2. Live business onboarding, config update + cache invalidation, and pause/reactivate enforcement via `/api/admin/businesses/*`.
 3. Live `/api/admin/businesses/:id/test-crm` trigger and end-to-end `ChatAgent` -> `CRMCoordinator` DO -> Google Sheets write/read-back using the two permitted test spreadsheets (`1qK71oqwmZoyoHDVeQbXdMfDEZ7ZaUWB8Grvf1FzTXGo` and `1KxAT5jNce4ghfExFcmrS9gRdwf0CtITHxIWYJtPTS-I`).
@@ -100,17 +108,19 @@ Once `ADMIN_TOKEN` is rotated and the repaired staging bundle is deployed:
 ---
 
 ## 9. Proposed Staging Deployment Plan (Do Not Execute Without Approval)
+
 1. **Rotate staging `ADMIN_TOKEN`** into `.staging_admin_token` and `wrangler secret put ADMIN_TOKEN --name ai-super-sales-agent-x-staging`.
 2. **Deploy repaired staging bundle** using the guarded script:
    ```powershell
    npm run deploy:staging
    ```
-   *(Internally validates `whoami` account `79035b9e8ef2ec2993eec4c5dd11c62d`, runs `CLOUDFLARE_ENV=staging npm run build`, validates `dist/ai_super_sales_agent_x_staging/wrangler.json` via `staging_guard.mjs`, and executes `npx wrangler deploy --config dist/ai_super_sales_agent_x_staging/wrangler.json`.)*
+   _(Internally validates `whoami` account `79035b9e8ef2ec2993eec4c5dd11c62d`, runs `CLOUDFLARE_ENV=staging npm run build`, validates `dist/ai_super_sales_agent_x_staging/wrangler.json` via `staging_guard.mjs`, and executes `npx wrangler deploy --config dist/ai_super_sales_agent_x_staging/wrangler.json`.)_
 3. **Run live staging verification** (admin auth, Control Center Playwright QA, onboarding/suspension, and end-to-end CRM DO -> Google Sheets).
 
 ---
 
 ## 10. Rollback Plan (Preserving Currently Working Staging Deployment)
+
 - **Active Live Staging Version (Pre-Change Baseline):**
   - Worker: `ai-super-sales-agent-x-staging`
   - Version ID: `208babe2-1a00-4e31-a716-5b0a30f1105e` (Created `2026-11-21T22:24:34.562Z`)
@@ -123,6 +133,8 @@ Once `ADMIN_TOKEN` is rotated and the repaired staging bundle is deployed:
 ---
 
 ## 11. Explicit Approval Requirements
+
 Before proceeding further, explicit owner authorization is required for:
+
 1. Rotating `ADMIN_TOKEN` on `ai-super-sales-agent-x-staging`.
 2. Deploying the repaired release candidate (`9267246`) to `ai-super-sales-agent-x-staging` via `npm run deploy:staging`.
