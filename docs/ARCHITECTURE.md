@@ -1,94 +1,83 @@
-# ARCHITECTURE & SYSTEM DESIGN
+# SYSTEM ARCHITECTURE: MULTI-TENANT AI SUPER SALES AGENT X
 
-## AI Super Sales Agent v2.0 (Apex Growth AI)
+## 1. Architectural Overview
+
+The AI Super Sales Agent X is an enterprise-grade multi-tenant conversational sales platform engineered to run natively on the **Cloudflare Workers** edge runtime, backed by **Cloudflare D1** relational database, **SQLite-backed Durable Objects**, and **Cloudflare Workers AI**.
+
+It enables multiple independent businesses (from real estate and healthcare to professional services and retail) to deploy specialized AI sales agents that discover prospect needs, qualify budget and timeline, handle objections, capture contact details, and synchronize lead data directly to dedicated Google Spreadsheets.
+
+```
+                                  [ Inbound Traffic ]
+                                          │
+                                          ▼
+                             [ Cloudflare Global Edge ]
+                      ├── Static Asset Delivery (Vite + React 19 SPA)
+                      ├── URL Route Dispatcher (Edge Middleware)
+                      ├── Session Cryptographic Validator (HMAC-SHA256)
+                      └── Admin Security Gate (Bearer + Cloudflare Access)
+                                          │
+        ┌─────────────────────────────────┼────────────────────────────────┐
+        ▼                                 ▼                                ▼
+[ Tenant Landing / Chat ]       [ Admin Control Center ]          [ Public API Gateway ]
+  GET /b/:slug                   GET /admin                        POST /api/session
+  GET /b/:slug/chat              GET /api/admin/*                  POST /api/chat
+                                 (Bearer / CF-Access)              POST /api/health
+        │                                 │                                │
+        ▼                                 ▼                                ▼
+┌───────────────────────┐       ┌───────────────────────┐       ┌────────────────────────┐
+│   ChatAgent DO        │       │   TenantRegistry      │       │     CRMCoordinator     │
+│  (1:1 per Customer)   │       │  (D1 Cloud Database)  │       │  (1 per Business DO)   │
+│                       │       │                       │       │                        │
+│ • Private SQLite      │       │ • businesses          │       │ • Dedicated Outbox     │
+│ • Conversation Log    │       │ • business_configs    │       │ • Sheets API v4 Sync   │
+│ • Lead Qualification  │       │ • config_versions     │       │ • Retries & Backoff    │
+│ • Consultative Engine │       │ • audit_logs          │       │ • Quota Isolation      │
+└───────────────────────┘       └───────────────────────┘       └────────────────────────┘
+        │                                                                  │
+        ▼                                                                  ▼
+[ Cloudflare Workers AI ]                                      [ Google Sheets CRM ]
+  @cf/zai-org/glm-4.7-flash                                      Isolated Sheet A / Sheet B
+  (Deterministic Fallback)                                       (24-Col Leads / 11-Col Events)
+```
 
 ---
 
-## 1. High-Level Architectural Overview
+## 2. Core Architectural Pillars
 
-The AI Super Sales Agent is architected as an edge-native, zero-cold-start conversational sales engine built on **Cloudflare Workers**, **SQLite-backed Durable Objects**, and **Cloudflare Workers AI**.
+### 2.1 Dedicated Actor Sharding (Zero Shared Chat Lock)
 
-It is engineered to provide strict, tamper-proof **customer data isolation**, sub-second streaming responsiveness, zero-downtime persistence, and transparent integration with **Activepieces Cloud** and **Google Sheets CRM**.
+- Every customer conversation is assigned an independent `ChatAgent` Durable Object actor with private SQLite storage.
+- Instance ID pattern: `prospect~<businessId>~<timestamp>~<uuid>`.
+- Parallel execution: 200+ simultaneous conversations run without lock contention, global mutexes, or cross-tenant risk.
 
-```
-[ Inbound Lead / Visitor ]
-            │
-            ▼
-    [ Cloudflare Edge ]
-    ├── Static Assets (SPA Client: React + Tailwind v4 + Streamdown)
-    ├── Security Gate (HMAC-SHA256 Session Validation & Anti-Forgery)
-    └── Public API Routing (/api/session, /api/health)
-            │
-            ▼  (WebSocket / HTTP Handshake)
-  [ Durable Object Swarm ]
-  ┌────────────────────────────────────────────────────────┐
-  │ 1:1 Dedicated Durable Object per Active Customer       │
-  │                                                        │
-  │  Customer A (ses_1)        Customer B (ses_2)  ...    │
-  │  ├── SQLite Lead State     ├── SQLite Lead State       │
-  │  ├── Message History       ├── Message History         │
-  │  └── Tool State (Isolated) └── Tool State (Isolated)   │
-  └────────────────────────────────────────────────────────┘
-            │
-            ▼  (Direct AI Binding)
-   [ Cloudflare Workers AI ]
-   ├── Model: @cf/zai-org/glm-4.7-flash
-   └── Token Pruning & Step Limiting (Cost Control)
-            │
-            ▼  (Non-blocking Event Hook)
-  [ Sales Automation Layer ]
-  ├── Activepieces Cloud Webhooks (Idempotent Event IDs)
-  └── Google Sheets CRM Lead Attribution Records
-```
+### 2.2 Per-Tenant CRM Coordination
 
----
+- Each registered business possesses an independent `CRMCoordinator` Durable Object actor (`crm~<businessId>`).
+- Outbox buffering: Lead captures and sales events are buffered in the tenant's private SQLite outbox queue.
+- Isolated failure domains: A Google Sheets rate limit (HTTP 429) on Business A pauses only Business A's sync, allowing Business B to sync normally.
 
-## 2. Core Architectural Principles
+### 2.3 Cloudflare D1 Multi-Tenant Registry
 
-### 1. Dedicated Durable Object Isolation (Zero Shared Chat Lock)
+- Centralized, ACID-compliant relational metadata storage (`ai-sales-registry-staging`).
+- Stores tenant identity, active configuration JSON, immutable version history, wizard drafts, and admin audit logs.
+- In-memory edge caching: `TenantRegistry` caches active configs in Worker isolate memory with sub-millisecond resolution, instantly invalidated on config updates or status changes.
 
-Unlike conventional chatbot platforms that route multiple conversations into a single centralized database table or multi-tenant memory array, this system assigns **every customer conversation to an independent Durable Object instance**.
+### 2.4 Dual-Engine AI Reliability
 
-- **Instance Identity:** The DO instance name is the customer's unique `sessionId` (`ses_<uuid>`).
-- **Storage Isolation:** Each DO possesses its own private SQLite storage (`sales_lead_state` table and message logs). Customer A cannot physically query or access Customer B's SQLite database.
-- **Lock-Free Concurrency:** Because every customer executes inside their own DO actor boundary, concurrent requests from 15+ customers run in parallel without a global lock or queue serialization.
-
-### 2. Cryptographic Session Ownership Gate
-
-To satisfy strict security and customer isolation directives:
-
-- When a visitor loads the site, `POST /api/session` issues a cryptographically signed session token: `sessionId:HMAC_SHA256(sessionId, SECRET)`.
-- When connecting via WebSocket or HTTP to `/agents/chat-agent/:targetSessionId`, the edge middleware verifies that the client's cookie or query token cryptographically matches `:targetSessionId`.
-- **Forgery Prevention:** Any attempt to access a victim's session without their private signature is immediately rejected at the edge with **HTTP 403 Forbidden**.
-
-### 3. Credit-Conscious Visitor Detection Lifecycle
-
-- When visitors open the landing page (e.g. `?ref=whatsapp&invite=TOKEN`), the initial welcome message is served directly from pre-approved typed business configuration.
-- **Zero AI Inference Spent on Arrival:** The AI model is invoked only when the prospect proactively transmits their first conversational inquiry.
+- **Primary:** Cloudflare Workers AI using `@cf/zai-org/glm-4.7-flash` with dynamic persona and knowledge injection.
+- **Secondary:** Rule-based deterministic consultative sales engine providing 100% conversational availability during AI model rate limits or regional outages.
 
 ---
 
 ## 3. Technology Stack Reference
 
-| Layer                   | Technology                          | Justification & Architectural Role                                                         |
-| ----------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------ |
-| **Runtime & Edge**      | Cloudflare Workers                  | Serverless globally distributed edge runtime with 0ms cold starts.                         |
-| **Agent Framework**     | Cloudflare Agents SDK (`agents`)    | Official framework for stateful actor agents and WebSocket routing.                        |
-| **State & Persistence** | SQLite in Durable Objects           | ACID-compliant, localized persistence per session; eliminates shared database bottlenecks. |
-| **LLM Inference**       | Cloudflare Workers AI               | Edge-accelerated inference using `@cf/zai-org/glm-4.7-flash` (free-tier compatible).       |
-| **Frontend Framework**  | React 19 + TypeScript + Vite        | Componentized, reactive chat interface with fast Vite HMR and build optimizations.         |
-| **Styling & UI**        | Tailwind CSS v4 + Streamdown        | High-performance mobile-first styling with syntax-highlighted streaming markdown.          |
-| **Icons & Visuals**     | Phosphor Icons React                | Accessible, high-contrast visual cues for status badges, tools, and actions.               |
-| **Automation**          | Activepieces Cloud                  | Hosted webhook automation connecting qualified lead events to Google Sheets & Slack.       |
-| **CRM**                 | Google Sheets                       | Structured tabular lead management with complete attribution and qualification metrics.    |
-| **Calendar Scheduling** | Google Calendar Appointment Booking | Direct 1-click scheduling link with zero third-party scheduling fees.                      |
-
----
-
-## 4. Concurrency & Scaling Model
-
-The architecture effortlessly scales from 15 simultaneous customers to 100+ active conversations:
-
-1. **Stateless Edge Admission:** The Cloudflare Workers edge accepts tens of thousands of concurrent HTTP requests with sub-10ms response times.
-2. **Actor Partitioning:** Durable Objects distribute load across Cloudflare's global fleet of machines. 100 simultaneous customers are distributed across 100 isolated DO actors.
-3. **Workers AI Backoff & Admission Control:** Workers AI queues requests when regional model capacity spikes; our client maintains resilient connection retries with exponential backoff and transparent UI status feedback.
+| Layer               | Component                    | Description & Role                                                                 |
+| :------------------ | :--------------------------- | :--------------------------------------------------------------------------------- |
+| **Edge Compute**    | Cloudflare Workers           | Serverless edge execution across 300+ global data centers with 0ms cold starts     |
+| **Relational Data** | Cloudflare D1                | Distributed SQLite database managing tenant registry, versions, and audit logs     |
+| **Actor Storage**   | Durable Objects (SQLite)     | Strongly consistent, low-latency stateful actors for sessions and CRM outboxes     |
+| **AI Inference**    | Cloudflare Workers AI        | Edge-accelerated LLM inference using `@cf/zai-org/glm-4.7-flash`                   |
+| **Frontend SPA**    | React 19 + TypeScript + Vite | Unified responsive single-page application for client chat and Control Center      |
+| **Styling**         | Tailwind CSS v4 + Streamdown | High-performance styling and streaming markdown rendering                          |
+| **CRM Backend**     | Google Sheets API v4         | Direct Service Account integration with 24-column Leads and 11-column Sales Events |
+| **Security**        | Web Crypto (HMAC-SHA256)     | Edge cryptographic signing of customer sessions and CSRF token verification        |

@@ -231,12 +231,25 @@ export default function ControlCenter() {
 
         {/* Right CTA */}
         <div className="flex items-center gap-2">
+          {adminUser && (
+            <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800/80 border border-slate-700 text-xs text-slate-300">
+              <User size={14} className="text-indigo-400" />
+              <span>{adminUser}</span>
+            </div>
+          )}
           <button
             onClick={() => setShowTokenModal(true)}
             title="Configure Admin Key"
             className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
           >
             <Key size={16} />
+          </button>
+          <button
+            onClick={handleLogout}
+            title="Log Out"
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
+          >
+            <SignOut size={16} />
           </button>
           <button
             onClick={() => setShowWizard(true)}
