@@ -1,0 +1,15 @@
+    let tenant: Tenant | undefined;
+    try { tenant = tenantForHost(env, url.host); } catch { return Response.json({ error: "Tenant configuration invalid" }, { status: 503 }); }
+    if (!tenant) return new Response("Unknown business host", { status: 404 });
+    if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 16) return new Response("Session configuration unavailable", { status: 503 });
+    const origin = request.headers.get("Origin");
+    if (origin && origin !== url.origin) return new Response("Origin forbidden", { status: 403 });
+    if (Number(request.headers.get("Content-Length")) > 65536) return new Response("Request too large", { status: 413 });
+    if (url.pathname === "/api/admin/metrics" || url.pathname === "/api/admin/retry") {
+      const supplied = request.headers.get("Authorization")?.replace(/^Bearer /, "");
+      if (!tenant.adminToken || supplied !== tenant.adminToken) return new Response("Forbidden", { status: 403 });
+      const coordinator = await getAgentByName(env.ChatAgent, `__tenant_${tenant.id}`);
+      if (url.pathname.endsWith("retry")) { if (request.method !== "POST") return new Response("Method not allowed", { status: 405 }); await coordinator.retryCRM(); }
+      return Response.json(await coordinator.crmMetrics());
+    }
+    // Same-origin API

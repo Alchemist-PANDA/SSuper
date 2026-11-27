@@ -1,0 +1,58 @@
+  private async ensureDeliverySchedule() {
+    if (!this.getSchedules().some(s => s.callback === "deliverPending")) await this.schedule(30, "deliverPending");
+  }
+  private async recordAndDispatchEvent(
+    eventType: "lead_qualified" | "human_handover" | "followup_requested" | "conversion_verified",
+    lead: LeadState
+  ): Promise<{ success: boolean; eventId: string; message: string }> {
+    await this.ensureDeliverySchedule();
+    const eventId = `${this.tenant.id}:${lead.leadId}:${lead.recordVersion}:${eventType}`;
+    const record = this.automation.toCRMRecord(lead, this.arrivalTime, this.firstMessageTime, this.tenant.crm.provider !== "activepieces");
+    this.ctx.storage.transactionSync(() => {
+      this.sql`INSERT INTO sales_events (event_id, session_id, lead_id, event_type, payload_json, status, attempts, created_at)
+        VALUES (${eventId}, ${this.name}, ${lead.leadId}, ${eventType}, ${JSON.stringify({ id: eventId, tenantId: this.tenant.id, leadId: lead.leadId, version: lead.recordVersion, type: eventType, record })}, 'pending', 0, ${new Date().toISOString()}) ON CONFLICT(event_id) DO NOTHING`;
+    });
+    return { success: true, eventId, message: "Saved durably; external synchronization pending." };
+  }
+  // Internal RPC only; coordinator names are rejected by the public router.
+  async acceptCRMEvent(event: CRMEvent) {
+    if (!this.name.startsWith("__tenant_")) throw new Error("Coordinator required");
+    await this.ensureDeliverySchedule(); this.crm.enqueue(event);
+  }
+  async consumeQuota(kind: "session" | "message" | "ai", ip = "") {
+    const limit = kind === "session" ? this.tenant.limits.sessionsPerMinute : kind === "ai" ? this.tenant.limits.aiCallsPerDay : this.tenant.limits.messagesPerDay;
+    return this.crm.take(kind, limit, kind === "session" ? 60000 : 86400000) && (!ip || this.crm.take(`ip:${ip}`, 20, 60000));
+  }
+  async crmMetrics() { return this.crm.metrics(); }
+  async retryCRM() { this.crm.recover(); await this.ensureDeliverySchedule(); }
+  async deliverPending() {
+    const previous = this.crmLock;
+    let release!: () => void;
+    this.crmLock = new Promise<void>(resolve => { release = resolve; });
+    await previous;
+    try {
+      await this.schedule(60, "deliverPending");
+      if (this.name.startsWith("__tenant_")) {
+        await this.crm.drain();
+        if (!this.crm.pending() || this.tenant.crm.provider !== "sheets") for (const s of this.getSchedules()) if (s.callback === "deliverPending") await this.cancelSchedule(s.id);
+        return;
+      }
+      const coordinator = await getAgentByName(this.env.ChatAgent, `__tenant_${this.tenant.id}`);
+      const events = [...this.sql<any>`SELECT * FROM sales_events WHERE status = 'pending' ORDER BY created_at LIMIT 25`];
+      for (const row of events) {
+        const event = JSON.parse(row.payload_json);
+        if (!event.tenantId) { this.sql`UPDATE sales_events SET status = 'migration_required' WHERE event_id = ${row.event_id}`; continue; }
+        try {
+          if (this.tenant.crm.provider === "activepieces") {
+            const result = await this.automation.dispatchEvent(event.type, this.currentLead, this.arrivalTime, this.firstMessageTime, row.event_id);
+            if (!result.success) throw new Error("optional_webhook_failed");
+          } else { await coordinator.acceptCRMEvent(event); }
+          this.sql`UPDATE sales_events SET status = 'accepted', attempts = attempts + 1 WHERE event_id = ${row.event_id}`;
+        } catch {
+          this.sql`UPDATE sales_events SET attempts = attempts + 1, last_error = 'delivery_pending' WHERE event_id = ${row.event_id}`;
+        }
+      }
+      if (![...this.sql<any>`SELECT 1 FROM sales_events WHERE status = 'pending' LIMIT 1`].length) for (const s of this.getSchedules()) if (s.callback === "deliverPending") await this.cancelSchedule(s.id);
+    } finally { release(); }
+  }
+

@@ -1,0 +1,67 @@
+{
+  "name": "agent-starter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Starter template for building AI chat agents on Cloudflare",
+  "keywords": [
+    "agents",
+    "ai",
+    "cloudflare"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "start": "vite dev",
+    "build": "vite build",
+    "deploy": "node scripts/deploy-staging.mjs",
+    "deploy:staging": "node scripts/deploy-staging.mjs",
+    "types": "wrangler types env.d.ts",
+    "format": "oxfmt --write .",
+    "lint": "oxlint src/",
+    "check": "oxfmt --check . && oxlint src/ && tsc",
+    "test": "node --import ./tests/register.mjs --test tests/native_crm.test.mjs tests/tenant_registry.test.mjs tests/two_business_isolation.test.mjs tests/ten_businesses_onboarding.test.mjs tests/admin_and_isolation_hardening.test.mjs tests/sales_rules.test.mjs tests/xanders_qualification.test.mjs tests/staging_guard.test.mjs tests/conversation_quality.test.mjs tests/inference_queue.test.mjs",
+    "test:multi": "node --import ./tests/register.mjs --test tests/native_crm.test.mjs tests/tenant_registry.test.mjs tests/two_business_isolation.test.mjs tests/ten_businesses_onboarding.test.mjs tests/admin_and_isolation_hardening.test.mjs",
+    "test:integration": "node tests/native_runtime.mjs",
+    "test:workerd": "npm run build && node --import ./tests/register.mjs tests/native_multi_runtime.mjs",
+    "test:browser": "node tests/browser_responsive.mjs"
+  },
+  "dependencies": {
+    "@cloudflare/ai-chat": "^0.9.3",
+    "@cloudflare/kumo": "^2.6.0",
+    "@phosphor-icons/react": "^2.1.10",
+    "@streamdown/code": "^1.1.1",
+    "agents": "^0.17.4",
+    "ai": "^6.0.197",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "streamdown": "^2.5.0",
+    "web-auth-library": "^1.0.3",
+    "workers-ai-provider": "^3.2.1",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@babel/plugin-proposal-decorators": "^8.0.2",
+    "@cloudflare/vite-plugin": "^1.46.0",
+    "@rolldown/plugin-babel": "^0.2.3",
+    "@tailwindcss/vite": "^4.3.1",
+    "@types/node": "^26.0.1",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.0.3",
+    "oxfmt": "^0.56.0",
+    "oxlint": "^1.71.0",
+    "tailwindcss": "^4.3.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.1.0",
+    "wrangler": "^4.113.0"
+  },
+  "allowScripts": {
+    "core-js-pure@3.49.0": true,
+    "esbuild@0.28.1": true,
+    "workerd@1.20260721.1": true,
+    "sharp@0.34.5": true,
+    "fsevents@2.3.3": true
+  }
+}
