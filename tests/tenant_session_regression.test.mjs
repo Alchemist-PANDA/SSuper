@@ -85,7 +85,7 @@ test("4. Existing session restoration and cookies remain strictly tenant-specifi
 test("5. Frontend src/app.tsx uses resolveTenantSessionEndpoint and avoids infinite retry loops", () => {
   const appSrc = readFileSync(new URL("../src/app.tsx", import.meta.url), "utf8");
   assert.match(appSrc, /resolveTenantSessionEndpoint\(window\.location\.pathname\)/);
-  assert.match(appSrc, /if \(!response\.ok\) throw new Error/);
+  assert.match(appSrc, /if \(!response\.ok\)/);
   assert.match(appSrc, /setSessionLoading\(false\)/);
   assert.equal(
     appSrc.includes('fetch("/api/session"'),
@@ -98,4 +98,11 @@ test("6. Multi-tenant Workers AI prompt uses UNIVERSAL_SAFETY_CONSTRAINTS withou
   const serverSrc = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
   assert.match(serverSrc, /UNIVERSAL_SAFETY_CONSTRAINTS/);
   assert.equal(serverSrc.includes("ETHICS_CONSTRAINTS"), false);
+});
+
+test("7. Legacy /api/session in multi-tenant mode returns controlled 404 instead of 500 on missing GOOGLE_SHEET_ID", () => {
+  const serverSrc = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
+  assert.match(serverSrc, /else if \(env\.DB && !env\.GOOGLE_SHEET_ID\)/);
+  assert.match(serverSrc, /No business selected\. Please open a valid business link/);
+  assert.match(serverSrc, /Tenant configuration unavailable for \$\{businessId\}/);
 });

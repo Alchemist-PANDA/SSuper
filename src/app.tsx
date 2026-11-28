@@ -60,7 +60,12 @@ function CustomerApp() {
           forceNew,
         }),
       });
-      if (!response.ok) throw new Error(`Could not open the conversation (${response.status}).`);
+      if (!response.ok) {
+        if (response.status === 404) {
+          throw new Error("Business not found. Please open a valid /b/:slug link.");
+        }
+        throw new Error(`Could not open the conversation (${response.status}).`);
+      }
       setSession(await response.json());
     } catch (cause) {
       setSessionError(
@@ -94,7 +99,7 @@ function CustomerApp() {
       <main className="xanders-loading xanders-error-shell">
         <div className="xanders-error-card">
           <WarningCircle size={38} />
-          <h1>Connection error</h1>
+          <h1>{sessionError?.includes("Business not found") ? "Business not found" : "Connection error"}</h1>
           <p>{sessionError || "Failed to initialize a secure session."}</p>
           <button type="button" onClick={() => void initSession(true)}>
             <ArrowClockwise size={17} /> Retry

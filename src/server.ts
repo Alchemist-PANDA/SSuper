@@ -165,12 +165,17 @@ export class ChatAgent extends AIChatAgent<Env> {
         }
       } catch (err) {
         console.warn(
-          `[ChatAgent] Could not resolve tenant config for ${businessId}, falling back to env config:`,
+          `[ChatAgent] Could not resolve tenant config for ${businessId}:`,
           err,
         );
       }
+      throw new Error(`Tenant configuration unavailable for ${businessId}`);
     }
-    return getRuntimeConfig(this.env);
+    const fallbackEnv =
+      !this.env.GOOGLE_SHEET_ID && this.env.CRM_PROVIDER === "sheets"
+        ? { ...this.env, CRM_PROVIDER: "local" as const }
+        : this.env;
+    return getRuntimeConfig(fallbackEnv);
   }
 
   private async centralCRM(): Promise<CentralCRM> {
@@ -1395,6 +1400,17 @@ export default {
         businessSummary = resolved.summary;
         businessConfig = toSalesBusinessConfig(resolved.config);
         coordinatorName = `crm~${resolved.summary.id}`;
+      } else if (env.DB && !env.GOOGLE_SHEET_ID) {
+        return new Response(
+          JSON.stringify({
+            error: "NotFound",
+            message: "No business selected. Please open a valid business link (/b/:slug).",
+          }),
+          {
+            status: 404,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          },
+        );
       } else {
         const cfg = getRuntimeConfig(env);
         businessConfig = cfg.business;
