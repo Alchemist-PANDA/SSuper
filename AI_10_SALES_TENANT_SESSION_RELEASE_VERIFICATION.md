@@ -4,7 +4,7 @@
 **Staging Worker:** `ai-super-sales-agent-x-staging` (`https://ai-super-sales-agent-x-staging.city-science-academy-digital-campus.workers.dev`)  
 **Tested Staging Candidate (Rolled Back):** `d13f6412-a331-4ea8-85ed-a453e68c72ce` (Commit `54e6f1f`)  
 **Active Live Staging Version (Post-Rollback):** `208babe2-1a00-4e31-a716-5b0a30f1105e`  
-**Verification Date:** 2026-11-28  
+**Verification Date:** 2026-11-28
 
 ---
 
@@ -12,7 +12,7 @@
 
 **NOT APPROVED FOR PRODUCTION.**
 
-Deployment `d13f6412-a331-4ea8-85ed-a453e68c72ce` (commit `54e6f1f`) resolved the `/api/session` HTTP 500 regression across all 10 synthetic businesses, cross-tenant DO isolation, session refresh restoration, and mobile layout (`totalHttp500s: 0`). However, **live Playwright acceptance on `/b/prod-dental-0696` uncovered a critical business-identity regression**: Radiant Smile Dental's AI replied *"I am a real estate technology specialist currently focused on our AI Real Estate Assistant"* because `src/server.ts` appended Xanders' hardcoded `ETHICS_CONSTRAINTS` (`src/config/salesRulebook.ts:190-200`) to every tenant's AI system prompt.
+Deployment `d13f6412-a331-4ea8-85ed-a453e68c72ce` (commit `54e6f1f`) resolved the `/api/session` HTTP 500 regression across all 10 synthetic businesses, cross-tenant DO isolation, session refresh restoration, and mobile layout (`totalHttp500s: 0`). However, **live Playwright acceptance on `/b/prod-dental-0696` uncovered a critical business-identity regression**: Radiant Smile Dental's AI replied _"I am a real estate technology specialist currently focused on our AI Real Estate Assistant"_ because `src/server.ts` appended Xanders' hardcoded `ETHICS_CONSTRAINTS` (`src/config/salesRulebook.ts:190-200`) to every tenant's AI system prompt.
 
 Per the release safety policy, **staging was immediately rolled back to `208babe2-1a00-4e31-a716-5b0a30f1105e`**. The `MULTI_TENANT_ETHICS_CONSTRAINTS` fix has been applied locally in `src/server.ts` with regression test #6 (`51/51` passing in `npm run test:multi`) and awaits fresh owner authorization to deploy to staging.
 
@@ -21,6 +21,7 @@ Per the release safety policy, **staging was immediately rolled back to `208babe
 ## 1. Live Acceptance Results on `d13f6412-a331-4ea8-85ed-a453e68c72ce`
 
 ### Passed Checks
+
 - **`GET /api/health`:** `200 OK` (`AI-Super-Sales-Agent-X`, `2.0.0-multi-tenant`).
 - **Admin Auth Fail-Closed:** `GET /api/admin/businesses` (no auth & `?token=test`) -> `401 Unauthorized`.
 - **All 10 Synthetic Businesses (`POST /api/b/:slug/session`):** All 10 (`prod-realty-0696` through `prod-hospitality-0696`) returned `200 OK` with their distinct business names.
@@ -30,9 +31,10 @@ Per the release safety policy, **staging was immediately rolled back to `208babe
 - **Playwright Mobile (`390x844`, `/b/prod-dental-0696`):** Loaded `Radiant Smile Dental`, `horizontalOverflow: false`, `totalHttp500s: 0`.
 
 ### Failed Check (Release-Blocking Business-Identity Regression)
+
 - **Playwright Mobile AI Reply (`/b/prod-dental-0696`):**
-  - User asked: *"Do you offer teeth whitening or implants?"*
-  - AI replied: *"I am a real estate technology specialist currently focused on our AI Real Estate Assistant. Our primary solution automates real estate chat and administrative tasks for brokers and agencies..."*
+  - User asked: _"Do you offer teeth whitening or implants?"_
+  - AI replied: _"I am a real estate technology specialist currently focused on our AI Real Estate Assistant. Our primary solution automates real estate chat and administrative tasks for brokers and agencies..."_
   - **Root Cause:** `src/server.ts` appended `ETHICS_CONSTRAINTS` from `src/config/salesRulebook.ts` (`- You are Xanders, an AI digital representative for a real-estate technology project... The audience is real-estate brokers, agents, and agencies. The verified product is a 24/7 AI Real Estate Assistant.`) to every tenant's AI system prompt.
 
 ---

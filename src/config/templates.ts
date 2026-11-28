@@ -1,4 +1,5 @@
 import type { TenantConfig } from "../types/tenant";
+import { INDUSTRY_TEMPLATES } from "./industry_templates";
 
 export interface BusinessTemplate {
   id: string;
@@ -789,4 +790,5 @@ export const BUSINESS_TEMPLATES: Record<string, BusinessTemplate> = {
       },
     },
   },
+  ...INDUSTRY_TEMPLATES,
 };
