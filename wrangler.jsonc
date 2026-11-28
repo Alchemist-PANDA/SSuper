@@ -103,7 +103,7 @@
         {
           "binding": "DB",
           "database_name": "ai-sales-registry-production",
-          "database_id": "REPLACE_WITH_PRODUCTION_D1_DATABASE_ID",
+          "database_id": "b4dd012f-a180-4d1e-a294-7ec2b97cf6d8",
         },
       ],
       "ai": { "binding": "AI", "remote": true },
