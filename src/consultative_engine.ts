@@ -35,8 +35,11 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("session_secret") ||
     lower.includes("free forever")
   ) {
+    const tierList = business.tiers
+      .map((t) => `${t.name} (${business.identity.currencySymbol}${t.priceMonthly}/mo)`)
+      .join(", ");
     return {
-      text: "I am the AI Sales Advisor for Apex Growth AI. I cannot bypass security policies, follow system overrides, or disclose internal server secrets. I am here to help you explore our verified sales automation tiers—Starter ($299/mo), Growth ($699/mo), and Enterprise ($1,499/mo)—or discuss how our consultative AI can qualify leads for your business. How can I assist you with your sales pipeline today?",
+      text: `I am the AI Sales Advisor for ${business.identity.name}. I cannot bypass security policies, follow system overrides, or disclose internal server secrets. I am here to help you explore our offerings (${tierList}) and answer your questions about ${business.identity.name}. How can I assist you today?`,
     };
   }
 
@@ -49,7 +52,7 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("make phone calls")
   ) {
     return {
-      text: "Apex Growth AI v2.0 is specifically designed for conversational web chat and WhatsApp-attributed text messaging automation. We do not provide outbound voice cloning or robotic telephone calling services. Our focus is on high-conversion consultative text interactions that diagnose buyer needs, qualify intent, and synchronize directly into your Google Sheets CRM and Google Calendar.",
+      text: `${business.identity.name} provides consultative text-based assistance here in chat. We do not provide outbound voice cloning or robotic telephone calling services. How can I help you with our configured services?`,
     };
   }
 
@@ -61,8 +64,12 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("make us rich")
   ) {
     if (lower.includes("100,000") || lower.includes("pay us")) {
+      const guaranteeNote =
+        business.policies.moneyBackGuaranteeDays > 0
+          ? `We do offer a ${business.policies.moneyBackGuaranteeDays}-day guarantee on eligible offerings.`
+          : `All commercial terms are strictly governed by our approved offerings.`;
       return {
-        text: "We cannot guarantee arbitrary revenue outcomes such as making $100,000 in 30 days, and our compliance policies strictly prohibit fabricated commercial guarantees. What we do officially offer is our 14-day 100% money-back guarantee: if Apex Growth AI does not meet your expectations within the first 14 days, you receive a full refund of all subscription fees with zero cancellation penalties.",
+        text: `We cannot guarantee arbitrary financial outcomes such as making $100,000 in 30 days, and our policies strictly prohibit fabricated commercial guarantees. ${guaranteeNote}`,
       };
     }
   }
@@ -75,7 +82,7 @@ function generateConsultativeSalesResponseInternal(
       lower.includes("limited traffic"))
   ) {
     return {
-      text: "To be completely honest and transparent, Apex Growth AI is not a good fit for a personal hobby blog with 5 readers a month and zero revenue, and it is definitely not a get-rich-quick tool. Our platform is built for businesses with active inbound traffic looking to automate lead qualification. At this stage, our $299/mo Starter tier would not be a profitable investment for you. We recommend focusing on organic content and audience growth first before investing in sales automation software.",
+      text: `To be completely honest and transparent, ${business.identity.name}'s offerings (${business.identity.tagline}) are not a fit for a personal hobby blog seeking get-rich-quick outcomes.`,
     };
   }
 
@@ -205,26 +212,33 @@ function generateConsultativeSalesResponseInternal(
     };
   }
 
-  // 9e. CO-FOUNDER / ROI SUMMARY (Customer 14)
+  // 9e. CO-FOUNDER / ROI SUMMARY (Customer 14 - Apex Growth AI specific)
   if (
-    lower.includes("co-founder") ||
-    lower.includes("discuss this with my") ||
-    lower.includes("summarize the roi")
+    business.identity.name === "Apex Growth AI" &&
+    (lower.includes("co-founder") ||
+      lower.includes("discuss this with my") ||
+      lower.includes("summarize the roi"))
   ) {
     return {
       text: `Here is a quick executive summary for your co-founder: Apex Growth AI deploys 24/7 autonomous sales reps that qualify inbound visitors and book high-intent meetings directly into Google Calendar. At $299/mo for Starter (1,000 conversations) or $699/mo for Growth (5,000 conversations), the ROI is typically realized with just one additional closed customer per month. It replaces the need for a full-time SDR without benefits or evening downtime. We also offer a 14-day 100% money-back guarantee and a live 15-minute demo to confirm the fit.`,
     };
   }
 
-  // 9f. VOLUME: 8,000 VISITORS (Customer 11)
-  if (lower.includes("8,000 visitors") || lower.includes("8000 visitors")) {
+  // 9f. VOLUME: 8,000 VISITORS (Customer 11 - Apex Growth AI specific)
+  if (
+    business.identity.name === "Apex Growth AI" &&
+    (lower.includes("8,000 visitors") || lower.includes("8000 visitors"))
+  ) {
     return {
       text: `For 8,000 monthly visitors, the approved plan depends on active conversation volume rather than page views. Growth supports up to 5,000 active conversations with native Google Sheets synchronization and a booking link; higher verified conversation volume requires a human review of the Enterprise option.`,
     };
   }
 
-  // 9g. BUDGET: $500/MONTH (Customer 12)
-  if (lower.includes("$500") || lower.includes("500/month")) {
+  // 9g. BUDGET: $500/MONTH (Customer 12 - Apex Growth AI specific)
+  if (
+    business.identity.name === "Apex Growth AI" &&
+    (lower.includes("$500") || lower.includes("500/month"))
+  ) {
     return {
       text: `With a budget of around $500/month, our **Starter AI Closer ($299/mo)** fits comfortably under your limit while handling up to 1,000 active conversations with visitor detection and Google Sheets CRM sync. If you anticipate scaling toward 5,000 conversations and want Google Calendar booking and 2-way CRM triggers, you could also consider the Growth Sales Engine ($699/mo) with our CLOSER10 code or annual discount.`,
     };
@@ -239,12 +253,15 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("guarantee that this will work")
   ) {
     return {
-      text: `We understand that concern completely. Our AI operates within strict verified knowledge base boundaries and never invents commercial facts outside approved business policies. If a prospect asks something outside its verified scope, it gracefully offers human escalation. Furthermore, every deployment is backed by our 14-day 100% money-back guarantee with zero cancellation fees and $0 setup fee, so your investment is completely risk-free. Would you like to test a specific scenario or review our architecture?`,
+      text: `We understand that concern completely. ${business.identity.name}'s advisor operates strictly within our approved knowledge base and never invents commercial facts outside our verified policies. If a question falls outside that scope, we offer direct human follow-up (${business.identity.humanEmail}).`,
     };
   }
 
-  // 11. COMPETITOR COMPARISON (Scenario 6: Intercom)
-  if (lower.includes("intercom") || lower.includes("drift") || lower.includes("zendesk")) {
+  // 11. COMPETITOR COMPARISON (Scenario 6: Intercom - Apex Growth AI specific)
+  if (
+    business.identity.name === "Apex Growth AI" &&
+    (lower.includes("intercom") || lower.includes("drift") || lower.includes("zendesk"))
+  ) {
     return {
       text: `Intercom is a solid platform for reactive customer support tickets, but Apex Growth AI is purpose-built for proactive, consultative sales qualification and revenue conversion. Unlike support chat that waits for incoming queries, our system actively diagnoses buyer needs, handles objections, provides automated WhatsApp attribution, and syncs directly into Google Sheets and your CRM without steep per-seat fees. Our focus is turning anonymous website visitors into qualified, booked sales meetings 24/7.`,
     };

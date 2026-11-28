@@ -94,8 +94,8 @@ test("5. Frontend src/app.tsx uses resolveTenantSessionEndpoint and avoids infin
   );
 });
 
-test("6. Multi-tenant Workers AI prompt does not inject Xanders real-estate ETHICS_CONSTRAINTS", () => {
+test("6. Multi-tenant Workers AI prompt uses UNIVERSAL_SAFETY_CONSTRAINTS without Xanders ETHICS_CONSTRAINTS", () => {
   const serverSrc = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
-  assert.match(serverSrc, /MULTI_TENANT_ETHICS_CONSTRAINTS/);
-  assert.match(serverSrc, /this\.getBusinessId\(\) === "default"\s*\?\s*ETHICS_CONSTRAINTS\s*:\s*MULTI_TENANT_ETHICS_CONSTRAINTS/);
+  assert.match(serverSrc, /UNIVERSAL_SAFETY_CONSTRAINTS/);
+  assert.equal(serverSrc.includes("ETHICS_CONSTRAINTS"), false);
 });

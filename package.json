@@ -21,7 +21,7 @@
     "lint": "oxlint src/",
     "check": "oxfmt --check . && oxlint src/ && tsc",
     "test": "node --import ./tests/register.mjs --test tests/native_crm.test.mjs tests/tenant_registry.test.mjs tests/two_business_isolation.test.mjs tests/ten_businesses_onboarding.test.mjs tests/admin_and_isolation_hardening.test.mjs tests/adversarial_vectors.test.mjs tests/sales_rules.test.mjs tests/xanders_qualification.test.mjs tests/staging_guard.test.mjs tests/conversation_quality.test.mjs tests/inference_queue.test.mjs",
-    "test:multi": "node --import ./tests/register.mjs --test tests/native_crm.test.mjs tests/tenant_registry.test.mjs tests/two_business_isolation.test.mjs tests/ten_businesses_onboarding.test.mjs tests/admin_and_isolation_hardening.test.mjs tests/adversarial_vectors.test.mjs tests/tenant_session_regression.test.mjs",
+    "test:multi": "node --import ./tests/register.mjs --test tests/native_crm.test.mjs tests/tenant_registry.test.mjs tests/two_business_isolation.test.mjs tests/ten_businesses_onboarding.test.mjs tests/admin_and_isolation_hardening.test.mjs tests/adversarial_vectors.test.mjs tests/tenant_session_regression.test.mjs tests/ai_identity_isolation.test.mjs",
     "test:integration": "node tests/native_runtime.mjs",
     "test:workerd": "npm run build && node --import ./tests/register.mjs tests/native_multi_runtime.mjs",
     "test:browser": "node tests/browser_responsive.mjs"
