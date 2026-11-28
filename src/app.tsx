@@ -18,6 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import OwnerApp from "./admin";
 import ControlCenter from "./admin/ControlCenter";
+import CrmApp from "./crm/client/CrmApp";
 
 interface VisitorSessionData {
   business: BusinessConfig;
@@ -30,6 +31,11 @@ interface VisitorSessionData {
 
 export default function App() {
   const path = window.location.pathname;
+
+  // Route to Client Sales CRM
+  if (path.startsWith("/crm")) {
+    return <CrmApp />;
+  }
 
   // Route to Control Center
   if (path.startsWith("/admin")) {
@@ -93,21 +99,38 @@ function PlatformHomepage() {
             </div>
           </div>
         </div>
-        <a
-          href="/admin"
-          style={{
-            padding: "10px 18px",
-            borderRadius: "8px",
-            background: "rgba(56, 189, 248, 0.14)",
-            border: "1px solid rgba(56, 189, 248, 0.35)",
-            color: "#7dd3fc",
-            textDecoration: "none",
-            fontWeight: 600,
-            fontSize: "14px",
-          }}
-        >
-          Administrator Login
-        </a>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          <a
+            href="/crm"
+            style={{
+              padding: "10px 18px",
+              borderRadius: "8px",
+              background: "rgba(99, 102, 241, 0.18)",
+              border: "1px solid rgba(99, 102, 241, 0.4)",
+              color: "#a5b4fc",
+              textDecoration: "none",
+              fontWeight: 600,
+              fontSize: "14px",
+            }}
+          >
+            Client CRM Login
+          </a>
+          <a
+            href="/admin"
+            style={{
+              padding: "10px 18px",
+              borderRadius: "8px",
+              background: "rgba(56, 189, 248, 0.14)",
+              border: "1px solid rgba(56, 189, 248, 0.35)",
+              color: "#7dd3fc",
+              textDecoration: "none",
+              fontWeight: 600,
+              fontSize: "14px",
+            }}
+          >
+            Administrator Login
+          </a>
+        </div>
       </header>
 
       <main
@@ -172,18 +195,33 @@ function PlatformHomepage() {
             }}
           >
             <a
-              href="/admin"
+              href="/crm"
               style={{
                 padding: "13px 24px",
                 borderRadius: "10px",
-                background: "linear-gradient(135deg, #38bdf8, #6366f1)",
-                color: "#0f172a",
+                background: "linear-gradient(135deg, #6366f1, #38bdf8)",
+                color: "#ffffff",
                 textDecoration: "none",
                 fontWeight: 700,
                 fontSize: "15px",
               }}
             >
-              Open Administrator Login
+              Open Client Sales CRM
+            </a>
+            <a
+              href="/admin"
+              style={{
+                padding: "13px 24px",
+                borderRadius: "10px",
+                background: "rgba(30, 41, 59, 0.8)",
+                border: "1px solid rgba(148, 163, 184, 0.25)",
+                color: "#f8fafc",
+                textDecoration: "none",
+                fontWeight: 700,
+                fontSize: "15px",
+              }}
+            >
+              Administrator Login
             </a>
           </div>
         </div>

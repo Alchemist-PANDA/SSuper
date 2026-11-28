@@ -31,6 +31,8 @@ import { TenantRegistry, type D1Like } from "./tenant_registry";
 import { toSalesBusinessConfig } from "./types/tenant";
 import { BUSINESS_TEMPLATES } from "./config/templates";
 import { googleToken, SheetsAdapter } from "./sheets";
+import { handleCrmRoutes } from "./crm/routes";
+import { CrmDataService } from "./crm/data";
 
 const UNIVERSAL_SAFETY_CONSTRAINTS = `
 CONDUCT AND SAFETY:
@@ -240,6 +242,14 @@ export class ChatAgent extends AIChatAgent<Env> {
           session_id TEXT PRIMARY KEY,
           welcome_text TEXT NOT NULL,
           welcomed_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS d1_sync_outbox (
+          event_id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT,
+          created_at TEXT NOT NULL
         );
       `;
 
@@ -504,6 +514,36 @@ export class ChatAgent extends AIChatAgent<Env> {
       await this.ensureDeliverySchedule();
       const crm = await this.centralCRM();
       crm.enqueue(event);
+
+      // Durable DO-to-D1 synchronization for Native CRM
+      if (this.env.DB) {
+        const bizId = this.getBusinessId();
+        const payload = {
+          sourceEventId: event.id,
+          sourceLeadId: event.leadId,
+          eventType: event.type,
+          contactName: event.record.contact_consent ? event.record.customer_name : undefined,
+          contactEmail: event.record.contact_consent ? event.record.email : undefined,
+          contactPhone: event.record.contact_consent ? event.record.phone : undefined,
+          consentGiven: event.record.contact_consent,
+          consentTimestamp: event.timestamp,
+          qualificationScore: event.record.lead_score,
+          qualificationStatus: event.record.qualification_status,
+          pipelineStage: event.record.current_stage || "New",
+          aiSummary: event.record.customer_need || event.record.next_action || "",
+          conversationSessionId: event.sessionId,
+          source: event.record.campaign_source || "ai_chat",
+        };
+        try {
+          const crmData = new CrmDataService(this.env.DB);
+          await crmData.processLeadEvent(bizId, payload);
+        } catch (d1Err) {
+          const errMsg = d1Err instanceof Error ? d1Err.message : String(d1Err);
+          console.warn("[ChatAgent] D1 native CRM sync queued for retry:", errMsg);
+          this.sql`INSERT OR REPLACE INTO d1_sync_outbox (event_id, business_id, payload_json, attempts, last_error, created_at)
+            VALUES (${event.id}, ${bizId}, ${JSON.stringify(payload)}, 1, ${errMsg}, ${new Date().toISOString()})`;
+        }
+      }
     });
   }
 
@@ -588,7 +628,28 @@ export class ChatAgent extends AIChatAgent<Env> {
       if (this.isCRM()) {
         const crm = await this.centralCRM();
         await crm.drain();
-        if (!crm.pending() || this.config.crm.provider !== "sheets")
+        // Drain any failed D1 native CRM sync events from durable SQLite outbox
+        if (this.env.DB) {
+          const d1Pending = [
+            ...this.sql<{ event_id: string; business_id: string; payload_json: string }>`
+              SELECT event_id, business_id, payload_json FROM d1_sync_outbox ORDER BY created_at LIMIT 25`,
+          ];
+          const crmData = new CrmDataService(this.env.DB);
+          for (const row of d1Pending) {
+            try {
+              const payload = JSON.parse(row.payload_json) as Parameters<typeof crmData.processLeadEvent>[1];
+              await crmData.processLeadEvent(row.business_id, payload);
+              this.sql`DELETE FROM d1_sync_outbox WHERE event_id = ${row.event_id}`;
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              this.sql`UPDATE d1_sync_outbox SET attempts = attempts + 1, last_error = ${errMsg} WHERE event_id = ${row.event_id}`;
+            }
+          }
+        }
+        const d1Remaining = [
+          ...this.sql<{ present: number }>`SELECT 1 AS present FROM d1_sync_outbox LIMIT 1`,
+        ].length > 0;
+        if ((!crm.pending() || this.config.crm.provider !== "sheets") && !d1Remaining)
           for (const s of this.getSchedules())
             if (s.callback === "deliverPending") await this.cancelSchedule(s.id);
         return;
@@ -946,6 +1007,20 @@ export default {
         },
         { headers: corsHeaders },
       );
+    }
+
+    // ==========================================
+    // NATIVE CRM: Client-Facing Sales Portal API (/api/crm/*)
+    // ==========================================
+    if (url.pathname.startsWith("/api/crm") && env.DB) {
+      const crmResponse = await handleCrmRoutes({
+        db: env.DB,
+        request,
+        url,
+        corsHeaders,
+        adminToken: env.ADMIN_TOKEN,
+      });
+      if (crmResponse) return crmResponse;
     }
 
     // ==========================================
