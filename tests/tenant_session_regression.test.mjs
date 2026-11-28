@@ -106,3 +106,10 @@ test("7. Legacy /api/session in multi-tenant mode returns controlled 404 instead
   assert.match(serverSrc, /No business selected\. Please open a valid business link/);
   assert.match(serverSrc, /Tenant configuration unavailable for \$\{businessId\}/);
 });
+
+test("8. Root / renders PlatformHomepage without initializing /api/session", () => {
+  const appSrc = readFileSync(new URL("../src/app.tsx", import.meta.url), "utf8");
+  assert.match(appSrc, /if \(path === "\/" \|\| path === ""\) \{\s*return <PlatformHomepage \/>;/);
+  assert.match(appSrc, /href="\/admin"/);
+  assert.match(appSrc, /AI-10-Sales/);
+});

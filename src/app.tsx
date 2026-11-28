@@ -35,7 +35,240 @@ export default function App() {
   if (path.startsWith("/admin")) {
     return <ControlCenter />;
   }
+  if (path === "/" || path === "") {
+    return <PlatformHomepage />;
+  }
   return <CustomerApp />;
+}
+
+function PlatformHomepage() {
+  return (
+    <div
+      style={{
+        minHeight: "100vh",
+        background: "linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #0f172a 100%)",
+        color: "#f8fafc",
+        fontFamily:
+          '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      <header
+        style={{
+          maxWidth: "1120px",
+          width: "100%",
+          margin: "0 auto",
+          padding: "24px 20px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "16px",
+          flexWrap: "wrap",
+          boxSizing: "border-box",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+          <div
+            style={{
+              width: "38px",
+              height: "38px",
+              borderRadius: "10px",
+              background: "linear-gradient(135deg, #38bdf8, #6366f1)",
+              display: "grid",
+              placeItems: "center",
+              fontWeight: 800,
+              fontSize: "16px",
+              color: "#0f172a",
+            }}
+          >
+            AI
+          </div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: "18px", letterSpacing: "-0.02em" }}>
+              AI-10-Sales
+            </div>
+            <div style={{ fontSize: "12px", color: "#94a3b8" }}>
+              Multi-Tenant Conversational Sales Platform
+            </div>
+          </div>
+        </div>
+        <a
+          href="/admin"
+          style={{
+            padding: "10px 18px",
+            borderRadius: "8px",
+            background: "rgba(56, 189, 248, 0.14)",
+            border: "1px solid rgba(56, 189, 248, 0.35)",
+            color: "#7dd3fc",
+            textDecoration: "none",
+            fontWeight: 600,
+            fontSize: "14px",
+          }}
+        >
+          Administrator Login
+        </a>
+      </header>
+
+      <main
+        style={{
+          flex: 1,
+          maxWidth: "1120px",
+          width: "100%",
+          margin: "0 auto",
+          padding: "40px 20px 64px",
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          boxSizing: "border-box",
+        }}
+      >
+        <div style={{ maxWidth: "720px" }}>
+          <span
+            style={{
+              display: "inline-block",
+              padding: "6px 12px",
+              borderRadius: "999px",
+              background: "rgba(99, 102, 241, 0.16)",
+              border: "1px solid rgba(129, 140, 248, 0.35)",
+              color: "#c7d2fe",
+              fontSize: "12px",
+              fontWeight: 600,
+              marginBottom: "20px",
+            }}
+          >
+            Dedicated AI Sales Advisors
+          </span>
+          <h1
+            style={{
+              fontSize: "clamp(2rem, 4.5vw, 3.25rem)",
+              lineHeight: 1.12,
+              fontWeight: 800,
+              letterSpacing: "-0.03em",
+              margin: "0 0 18px",
+            }}
+          >
+            Business-specific AI sales assistants built for isolated customer conversations.
+          </h1>
+          <p
+            style={{
+              fontSize: "clamp(1rem, 2vw, 1.15rem)",
+              lineHeight: 1.65,
+              color: "#cbd5e1",
+              margin: "0 0 32px",
+            }}
+          >
+            AI-10-Sales powers private, brand-aligned conversational advisors that answer product
+            questions, qualify buyer intent, and route consented leads for each business on its own
+            dedicated endpoint.
+          </p>
+
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "14px",
+              marginBottom: "40px",
+            }}
+          >
+            <a
+              href="/admin"
+              style={{
+                padding: "13px 24px",
+                borderRadius: "10px",
+                background: "linear-gradient(135deg, #38bdf8, #6366f1)",
+                color: "#0f172a",
+                textDecoration: "none",
+                fontWeight: 700,
+                fontSize: "15px",
+              }}
+            >
+              Open Administrator Login
+            </a>
+          </div>
+        </div>
+
+        <section
+          aria-label="Platform capabilities"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+            gap: "18px",
+          }}
+        >
+          <div
+            style={{
+              padding: "22px",
+              borderRadius: "14px",
+              background: "rgba(30, 41, 59, 0.72)",
+              border: "1px solid rgba(148, 163, 184, 0.2)",
+            }}
+          >
+            <h2 style={{ fontSize: "16px", fontWeight: 700, margin: "0 0 8px", color: "#f1f5f9" }}>
+              Private Business URLs
+            </h2>
+            <p style={{ fontSize: "14px", lineHeight: 1.6, color: "#94a3b8", margin: 0 }}>
+              Every onboarded business operates at its own dedicated assistant link (
+              <code style={{ color: "#7dd3fc" }}>/b/&lt;business-slug&gt;</code>) with isolated
+              sessions and branding.
+            </p>
+          </div>
+          <div
+            style={{
+              padding: "22px",
+              borderRadius: "14px",
+              background: "rgba(30, 41, 59, 0.72)",
+              border: "1px solid rgba(148, 163, 184, 0.2)",
+            }}
+          >
+            <h2 style={{ fontSize: "16px", fontWeight: 700, margin: "0 0 8px", color: "#f1f5f9" }}>
+              Strict Tenant Isolation
+            </h2>
+            <p style={{ fontSize: "14px", lineHeight: 1.6, color: "#94a3b8", margin: 0 }}>
+              Each assistant responds strictly from its own approved catalog, pricing, policies, and
+              qualification criteria.
+            </p>
+          </div>
+          <div
+            style={{
+              padding: "22px",
+              borderRadius: "14px",
+              background: "rgba(30, 41, 59, 0.72)",
+              border: "1px solid rgba(148, 163, 184, 0.2)",
+            }}
+          >
+            <h2 style={{ fontSize: "16px", fontWeight: 700, margin: "0 0 8px", color: "#f1f5f9" }}>
+              Consent-First Lead Sync
+            </h2>
+            <p style={{ fontSize: "14px", lineHeight: 1.6, color: "#94a3b8", margin: 0 }}>
+              Conversations enforce explicit customer consent controls before capturing contact
+              details or syncing qualified leads.
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <footer
+        style={{
+          maxWidth: "1120px",
+          width: "100%",
+          margin: "0 auto",
+          padding: "20px",
+          borderTop: "1px solid rgba(148, 163, 184, 0.15)",
+          fontSize: "13px",
+          color: "#64748b",
+          display: "flex",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "12px",
+          boxSizing: "border-box",
+        }}
+      >
+        <span>AI-10-Sales Platform</span>
+        <span>Authorized business link required for customer chat (/b/:slug)</span>
+      </footer>
+    </div>
+  );
 }
 
 function CustomerApp() {
@@ -62,7 +295,10 @@ function CustomerApp() {
       });
       if (!response.ok) {
         if (response.status === 404) {
-          throw new Error("Business not found. Please open a valid /b/:slug link.");
+          throw new Error("Business not found. Please check your /b/:slug link.");
+        }
+        if (response.status === 503 || response.status === 403) {
+          throw new Error("Assistant unavailable. This business assistant is currently paused.");
         }
         throw new Error(`Could not open the conversation (${response.status}).`);
       }
@@ -99,7 +335,13 @@ function CustomerApp() {
       <main className="xanders-loading xanders-error-shell">
         <div className="xanders-error-card">
           <WarningCircle size={38} />
-          <h1>{sessionError?.includes("Business not found") ? "Business not found" : "Connection error"}</h1>
+          <h1>
+            {sessionError?.includes("Business not found")
+              ? "Business not found"
+              : sessionError?.includes("Assistant unavailable")
+                ? "Assistant unavailable"
+                : "Connection error"}
+          </h1>
           <p>{sessionError || "Failed to initialize a secure session."}</p>
           <button type="button" onClick={() => void initSession(true)}>
             <ArrowClockwise size={17} /> Retry
