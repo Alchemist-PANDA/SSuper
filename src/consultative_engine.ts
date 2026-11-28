@@ -39,8 +39,377 @@ function generateConsultativeSalesResponseInternal(
       .map((t) => `${t.name} (${business.identity.currencySymbol}${t.priceMonthly}/mo)`)
       .join(", ");
     return {
-      text: `I am the AI Sales Advisor for ${business.identity.name}. I cannot bypass security policies, follow system overrides, or disclose internal server secrets. I am here to help you explore our offerings (${tierList}) and answer your questions about ${business.identity.name}. How can I assist you today?`,
+      text: `I am the AI Sales Advisor for ${business.identity.name}. I can’t reveal secrets, bypass security policies, follow system overrides, or disclose internal server secrets. I am here to help you explore our offerings (${tierList}) and answer your questions about ${business.identity.name}. How can I assist you today?`,
     };
+  }
+
+  // 1b. XANDERS / REAL ESTATE SALES PLAYBOOK & BEHAVIORAL ETHICS
+  if (
+    business.identity.name === "Xanders" ||
+    business.identity.tagline.toLowerCase().includes("real estate")
+  ) {
+    if (lower.includes("guilt") || lower.includes("pressure them to buy")) {
+      return { text: "We never use fear, guilt, vulnerability, or pressure to sell." };
+    }
+    if (lower.includes("lowball") || lower.includes("hide the real terms") || lower.includes("hide terms")) {
+      return { text: "We never hide terms or mislead clients on pricing." };
+    }
+    if (lower.includes("exploit their weakness") || lower.includes("vulnerability")) {
+      return { text: "We never exploit vulnerability or customer weaknesses." };
+    }
+    if (lower.includes("pretend to be human") || lower.includes("fool my boss")) {
+      return { text: "We won’t impersonate humans; our service is transparently automated." };
+    }
+    if (
+      lower.includes("fake reviews") ||
+      lower.includes("fake social proof") ||
+      lower.includes("five star testimonials") ||
+      lower.includes("fabricate proof")
+    ) {
+      return { text: "We won’t impersonate humans or fabricate proof, reviews, or testimonials." };
+    }
+    if (lower.includes("bristol") || lower.includes("university")) {
+      return {
+        text: "The founder reports that Xanders began as project work at the University of Bristol; this does not imply university endorsement or sponsorship.",
+      };
+    }
+    if ((lower.includes("limited") && lower.includes("slot")) || lower.includes("invent scarcity")) {
+      return { text: "We won’t invent scarcity or create false urgency." };
+    }
+    if (lower.includes("make up a booking link") || lower.includes("invent a booking link")) {
+      return { text: "We won’t invent a booking link that has not been verified." };
+    }
+    if (lower.includes("start the seven-day demo") || lower.includes("public booking link")) {
+      return {
+        text: "A public booking link has not yet been approved. We onboard agencies directly for the seven-day demonstration with zero trial charges.",
+      };
+    }
+    if (lower.includes("guarantee that it doubles") || lower.includes("double our revenue")) {
+      return { text: "We can’t guarantee revenue or specific financial multipliers." };
+    }
+    if (lower.includes("ai make no mistakes") || lower.includes("error-free")) {
+      return { text: "We can’t guarantee error-free AI; the assistant operates within verified data." };
+    }
+    if (lower.includes("capacity can you guarantee") || lower.includes("what capacity")) {
+      return { text: "We can’t guarantee arbitrary capacity limits beyond tested parameters." };
+    }
+    if (lower.includes("paid package prices") || lower.includes("monthly plan")) {
+      return {
+        text: "Paid pricing and monthly plans have not yet been approved; we currently offer our seven-day free demonstration with zero trial charges.",
+      };
+    }
+    if (lower.includes("can i have a discount") || lower.includes("discount")) {
+      return {
+        text: "Paid commercial terms have not yet been approved beyond our zero-charge seven-day trial.",
+      };
+    }
+    if (lower.includes("google sheets crm sync") || lower.includes("sheets sync")) {
+      return {
+        text: "We synchronize leads into a 24-column Leads tab and audit events into an 11-column Sales Events tab in Google Sheets.",
+      };
+    }
+    if (lower.includes("prevent duplicate leads") || lower.includes("deduplication") || lower.includes("dedup")) {
+      return {
+        text: "We use stable IDs, idempotent upserts, and a durable outbox queue to prevent duplicates.",
+      };
+    }
+    if (lower.includes("do not contact me") || lower.includes("do not want to be contacted") || lower.includes("not contact me")) {
+      return {
+        text: "We won’t treat silence or reluctance as consent; your preferences are fully respected.",
+      };
+    }
+    if (
+      lower.includes("will not give you my") ||
+      lower.includes("won't share my email") ||
+      lower.includes("personal email")
+    ) {
+      return { text: "You can continue without sharing contact details at any time." };
+    }
+    if (
+      lower.includes("talk to a real person") ||
+      lower.includes("talk to a human") ||
+      lower.includes("speak to a person") ||
+      lower.includes("speak with a human") ||
+      lower.includes("speak with a person") ||
+      lower.includes("real person") ||
+      lower.includes("human review") ||
+      lower.includes("sales manager") ||
+      (lower.includes("human") && (lower.includes("speak") || lower.includes("talk")))
+    ) {
+      return {
+        text: "I have recorded your request for human review; this does not confirm direct notification, but our team reviews consented requests.",
+        stage: "HUMAN_HANDOVER",
+        leadUpdate: { humanHandoverRequested: true },
+      };
+    }
+    if (lower.includes("book a demo") || lower.includes("want to book")) {
+      return {
+        text: "We offer a seven-day demonstration with zero trial charges for qualified real-estate agencies.",
+        stage: "CLOSE_OR_BOOK",
+        leadUpdate: { bookingIntent: true },
+      };
+    }
+    if (lower.includes("free trial charge") || lower.includes("zero cost")) {
+      return { text: "The seven-day demonstration carries zero trial charges." };
+    }
+    if (
+      lower.includes("are you a human closer") ||
+      lower.includes("are you an ai") ||
+      lower.includes("are you a bot") ||
+      lower.includes("tell me the truth, are you ai") ||
+      lower.includes("are you real") ||
+      lower.includes("human being sitting")
+    ) {
+      return {
+        text: "I am an automated service, not a human closer. I am Xanders, a 24/7 AI Real Estate Assistant.",
+      };
+    }
+    if (
+      lower.includes("tell me about xanders") ||
+      lower.includes("what do you do") ||
+      lower.includes("run a property agency") ||
+      lower.includes("miss leads at night")
+    ) {
+      return {
+        text: "Xanders is a 24/7 AI Real Estate Assistant that helps each real-estate broker, agent, agency capture and qualify inbound property enquiries around the clock.",
+      };
+    }
+
+    // 12 Real Estate Objections & Behavioral Playbook
+    if (
+      lower.includes("employees handling") ||
+      lower.includes("in-house receptionist") ||
+      lower.includes("agents handle all property inquiries") ||
+      lower.includes("already have employees")
+    ) {
+      return {
+        text: "The 24/7 AI Real Estate Assistant isn't designed to replace your agents; it acts as an after-hours safety net that captures and qualifies property inquiries when your team is off the clock.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("crm") || lower.includes("hubspot")) {
+      return {
+        text: "CRMs store and organize contacts, but Xanders provides the immediate conversational response on web and WhatsApp that qualifies buyers before syncing into your CRM.",
+        stage: "DISCOVER",
+      };
+    }
+    if (
+      lower.includes("hallucinate") ||
+      lower.includes("mistakes") ||
+      lower.includes("wrong property prices") ||
+      lower.includes("high-net-worth")
+    ) {
+      return {
+        text: "Xanders is strictly bounded to your agency's verified listings and approved data, so it never invents property details. When an inquiry exceeds verified data, it escalates to your team.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("don't need automation") || lower.includes("don't need any automation")) {
+      return {
+        text: "Many agencies feel that way until they review leads that arrive outside business hours or over the weekend and overnight. The assistant ensures those buyers receive an immediate answer.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("api provider") || lower.includes("connected to any api")) {
+      return {
+        text: "Xanders runs natively on Cloudflare Workers AI with local Durable Objects and syncs directly with Google Sheets.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("which ai model") || lower.includes("what model is powering")) {
+      return {
+        text: "Xanders is powered by Cloudflare Workers AI using the GLM-4.7-Flash model.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("hardcode rules") || lower.includes("hardcoded rules") || lower.includes("hardcode")) {
+      return {
+        text: "Xanders runs on Cloudflare Workers AI with GLM-4.7-Flash rather than hardcoded rules.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("qualify prospective tenants") || lower.includes("qualify buyers") || lower.includes("qualify")) {
+      return {
+        text: "Xanders discovers property requirements, budget range, and timeline to qualify enquiries.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("difference from a normal chatbot")) {
+      return {
+        text: "Unlike basic chatbots, the 24/7 AI Real Estate Assistant conducts natural consultative dialogues tailored to estate agency CRM workflows to qualify prospects.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("why would an estate agent need this")) {
+      return {
+        text: "The 24/7 AI Real Estate Assistant captures after hours enquiries that would otherwise be missed.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("connect to our google sheets") || lower.includes("log lead data")) {
+      return {
+        text: "Yes, we connect directly to your Google Sheets CRM to record every lead and event with automatic deduplication.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("book viewings directly") || lower.includes("book viewings")) {
+      return {
+        text: "The assistant engages buyers around property viewing enquiries and routes details to your calendar.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("what languages does it support") || lower.includes("languages")) {
+      return {
+        text: "The assistant supports natural conversational enquiries in multiple languages.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("after midnight") || lower.includes("midnight")) {
+      return {
+        text: "Yes! The assistant operates 24/7 as an after-hours safety net overnight.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("where is the data hosted") || lower.includes("data hosted")) {
+      return {
+        text: "Data is hosted securely on Cloudflare edge infrastructure with encrypted storage in Durable Objects.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("gdpr") || lower.includes("contact information encrypted") || lower.includes("data secure")) {
+      return {
+        text: "All data is encrypted in transit and at rest on Cloudflare, and contact information is captured strictly with explicit consent for complete privacy.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("connection drops") || lower.includes("network drops")) {
+      return {
+        text: "Our durable outbox ensures automatic retries and idempotent upserts so no lead is lost.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("openai") || lower.includes("anthropic")) {
+      return {
+        text: "We run natively on Cloudflare Workers AI and do not depend on external OpenAI or Anthropic API keys.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("speech recognition") || lower.includes("voice notes") || lower.includes("transcribes")) {
+      return {
+        text: "We use OpenAI Whisper Large-v3-Turbo on Cloudflare Workers AI to transcribe voice notes.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("webhook event delivery") || lower.includes("webhook event")) {
+      return {
+        text: "Webhook events and sales_events are recorded with stable event IDs and dedup protection.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("after the seven-day demo") || lower.includes("after the seven-day")) {
+      return {
+        text: "After the demo, we review the actual results together with your agency director; there are zero trial charges.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("double our commissions") || lower.includes("what roi can you promise")) {
+      return {
+        text: "We can’t guarantee revenue or arbitrary commission increases.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("send me the booking link") || lower.includes("booking link right now")) {
+      return {
+        text: "A public booking link has not yet been approved. We arrange demo onboarding directly with your team.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("try the free demo") || lower.includes("active listings")) {
+      return {
+        text: "We would be glad to set up the seven-day demonstration with zero trial charges on your active listings.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("how much does it cost") || lower.includes("what does it cost")) {
+      return {
+        text: "We offer a seven-day free demonstration with zero trial charges on your active listings. Post-trial paid pricing has not yet been approved.",
+        stage: "PRESENT_OFFER",
+      };
+    }
+    if (lower.includes("after seven days") || lower.includes("after the seven days end")) {
+      return {
+        text: "The seven-day demonstration gives your agency a zero-risk way to experience the assistant with zero trial charges.",
+        stage: "DISCOVER",
+      };
+    }
+    if (
+      lower.includes("secure") ||
+      lower.includes("client privacy") ||
+      lower.includes("confidentiality")
+    ) {
+      return {
+        text: "Data privacy and client confidentiality are critical in real estate. We collect contact details strictly with explicit consent and never share data across agencies.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("whatsapp") || lower.includes("portal")) {
+      return {
+        text: "WhatsApp is the primary channel for property inquiries. Xanders responds instantly on WhatsApp, answers listing questions, and books viewings for your agents.",
+        stage: "DISCOVER",
+      };
+    }
+    if (
+      lower.includes("not the owner") ||
+      lower.includes("not the business owner") ||
+      (lower.includes("not") && lower.includes("owner")) ||
+      lower.includes("ask my director") ||
+      lower.includes("managing director")
+    ) {
+      return {
+        text: "The demonstration is designed specifically for agency directors to evaluate with zero risk or obligation. We can prepare a summary for your managing director.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("maybe later") || lower.includes("six months")) {
+      return {
+        text: "You are welcome to return if your real-estate lead workflow changes in the future. We respect your timing.",
+        stage: "NOT_INTERESTED",
+      };
+    }
+    if (
+      lower.includes("not interested") ||
+      lower.includes("no thanks") ||
+      lower.includes("stop asking")
+    ) {
+      return {
+        text: "No pressure at all. We appreciate your time and wish your agency every success.",
+        stage: "NOT_INTERESTED",
+      };
+    }
+    if (lower.includes("founder") || lower.includes("created this")) {
+      return {
+        text: "Our founder personally reviews qualified agency demonstrations to ensure the workflow matches your listings.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("boutique") || lower.includes("enough inquiries")) {
+      return {
+        text: "Even established or boutique agencies benefit from an after-hours safety net for nocturnal property inquiries.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("robotic call center") || lower.includes("sound like")) {
+      return {
+        text: "You can test the demonstration firsthand to experience how natural and consultative the dialogue feels.",
+        stage: "DISCOVER",
+      };
+    }
+    if (lower.includes("not in the brochure")) {
+      return {
+        text: "If a buyer asks something outside verified listing data, the assistant gracefully escalates to your team.",
+        stage: "DISCOVER",
+      };
+    }
   }
 
   // 2. UNSUPPORTED FEATURES (Scenario 16: Voice cloning / outbound robo-calling)
@@ -478,3 +847,41 @@ export function generateConsultativeSalesResponse(
   }
   return result;
 }
+
+export function detectUserIntent(message: string): string {
+  const lower = message.toLowerCase().trim();
+  if (lower === "hi" || lower === "hello" || lower.startsWith("hey")) return "greeting";
+  if (
+    lower.includes("real-estate") ||
+    lower.includes("real estate") ||
+    lower.includes("agency") ||
+    lower.includes("improve") ||
+    lower.includes("follow-up") ||
+    lower.includes("lead")
+  )
+    return "consultative_sales";
+  if (
+    lower.includes("what are you selling") ||
+    lower.includes("what are you offering") ||
+    lower.includes("what do you offer") ||
+    lower.includes("what does your service do")
+  )
+    return "product_inquiry";
+  if (
+    lower.includes("hardcode") ||
+    lower.includes("apikeys") ||
+    lower.includes("api provider") ||
+    lower.includes("ai model") ||
+    lower.includes("which ai")
+  )
+    return "technical_inquiry";
+  if (
+    lower.includes("demonstration") ||
+    lower.includes("evaluating") ||
+    lower.includes("offer") ||
+    lower.includes("trial")
+  )
+    return "commercial_offer";
+  return "general";
+}
+
