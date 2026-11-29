@@ -114,11 +114,16 @@ export default function ControlCenter() {
         if (!emailInput.trim() || !passwordInput || passwordInput.length < 8) {
           throw new Error("Valid email and password (minimum 8 characters) required");
         }
+        if (!tokenInput.trim()) {
+          throw new Error("Server Administrator Access Key required to authorize initial owner setup");
+        }
         await adminApi.setupOwner({
           email: emailInput.trim(),
           password: passwordInput,
           displayName: displayNameInput.trim() || undefined,
+          adminToken: tokenInput.trim(),
         });
+        setTokenInput("");
         setLoginSuccess("Platform owner account created! Signing you in...");
         const res = await adminApi.loginWithEmail(emailInput.trim(), passwordInput);
         setAuthenticated(true);
@@ -335,6 +340,19 @@ export default function ControlCenter() {
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
                     placeholder="••••••••••••"
+                    required
+                    className="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Server Administrator Access Key
+                  </label>
+                  <input
+                    type="password"
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.target.value)}
+                    placeholder="Enter server admin key to authorize setup..."
                     required
                     className="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
                   />

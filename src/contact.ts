@@ -98,7 +98,7 @@ export function extractVerifiedContactInfo(
   // Contact consent must only be granted when customer explicitly indicates consent or provides contact for reach-out
   if (!existingContact.consent) {
     const consentPattern =
-      /(?:i consent|i agree to be contacted|please contact me|please reach out|email me|call me|send (?:me |it to )?(?:an email|details|info|pricing|proposal)|connect with me|opt-in|feel free to contact|my contact email is|reach me at)/i;
+      /(?:i consent|i agree to be contacted|please contact me|please reach out|email me|call me|send (?:me |it to )?(?:an email|details|info|pricing|proposal)|connect with me|opt-in|feel free to contact|my contact email is|reach me at|cont[aá]ctame|ll[aá]mame|escr[ií]beme|contactez-moi|pode me ligar|entre em contato)/i;
     if (
       consentPattern.test(userMessage) &&
       (result.email || result.phone || existingContact.email || existingContact.phone)
@@ -109,6 +109,9 @@ export function extractVerifiedContactInfo(
 
   if (
     /\b(?:do not|don.t|never|stop|no longer|withdraw|revoke|without|not)\b.{0,35}\b(?:contact(?:ing)?|email(?:ing)?|call(?:ing)?|consent|agree|permission)\b/i.test(
+      userMessage,
+    ) ||
+    /(?:no me contacten|no quiero que me contacten|retiro mi consentimiento|ne me contactez pas|n[aã]o me contate|kontaktieren sie mich nicht)/i.test(
       userMessage,
     )
   )

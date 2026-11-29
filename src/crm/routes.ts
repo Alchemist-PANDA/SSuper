@@ -245,19 +245,24 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       }
 
       const result = await auth.createPasswordReset(body.email);
-      // For privacy/enumeration defense, always return success even if user not found
-      if (!result) {
-        return json({
-          success: true,
-          message: "If an active account exists with this email, password recovery instructions have been initiated.",
-        });
+      if (result) {
+        const targetUser = await auth.getUserByEmail(body.email);
+        if (targetUser) {
+          await data.logCrmAudit(
+            targetUser.businessId,
+            targetUser.id,
+            "password_reset.requested",
+            "user",
+            targetUser.id,
+            { ip: ip === "unknown" ? undefined : ip },
+          );
+        }
       }
 
+      // Security: Never expose resetToken in the public response; always return a uniform message
       return json({
         success: true,
-        message: "Password recovery token generated.",
-        resetToken: result.resetToken,
-        expiresAt: result.expiresAt,
+        message: "If an active account exists with this email, a recovery request has been logged. Contact your administrator for your one-time recovery link.",
       });
     } catch {
       return error("Password recovery request failed", 500);
@@ -586,6 +591,37 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     } catch (e) {
       return error(e instanceof Error ? e.message : "User creation failed", 400);
     }
+  }
+
+  // POST /api/crm/users/:userId/reset-link (Admin-issued out-of-band recovery link)
+  if (url.pathname.startsWith("/api/crm/users/") && url.pathname.endsWith("/reset-link") && request.method === "POST") {
+    if (!hasPermission(user.role as CrmRole, "crm.users.write")) return error("Forbidden", 403);
+    const targetUserId = url.pathname.slice("/api/crm/users/".length, -"/reset-link".length);
+    if (!targetUserId) return error("User ID required", 400);
+
+    const targetUser = await auth.getUserById(targetUserId);
+    if (!targetUser) return error("User not found", 404);
+
+    if (user.role !== "platform_owner") {
+      if (targetUser.businessId !== user.businessId) {
+        return error("Forbidden: Cross-tenant user recovery denied", 403);
+      }
+      if (targetUser.role === "platform_owner" || targetUser.role === "business_admin") {
+        return error("Business administrators can only issue recovery links for sales managers or sales representatives", 403);
+      }
+    }
+
+    const reset = await auth.createPasswordReset(targetUser.email);
+    if (!reset) return error("Cannot generate recovery link for inactive user", 400);
+
+    await data.logCrmAudit(targetUser.businessId, user.id, "password_reset.admin_issued", "user", targetUser.id, {
+      targetEmail: targetUser.email,
+    });
+    return json({
+      success: true,
+      expiresAt: reset.expiresAt,
+      resetUrl: `/crm?reset=${reset.resetToken}`,
+    });
   }
 
   // ---- Invitations (Initial password setup without plaintext transmission) ----

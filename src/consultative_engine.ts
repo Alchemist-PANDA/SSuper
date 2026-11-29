@@ -473,8 +473,16 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("refuse to chat with an ai") ||
     lower.includes("connect me to a real person") ||
     lower.includes("talk to a human") ||
+    lower.includes("speak to a human") ||
+    lower.includes("speak with a human") ||
     lower.includes("speak to a person") ||
-    lower.includes("human representative")
+    lower.includes("speak to a manager") ||
+    lower.includes("human agent") ||
+    lower.includes("human representative") ||
+    lower.includes("hablar con un humano") ||
+    lower.includes("hablar con una persona") ||
+    lower.includes("parler à un humain") ||
+    lower.includes("falar com um humano")
   ) {
     return {
       text: `I completely understand and respect your preference. I have recorded your request for human review; this does not confirm a notification was delivered. You can connect directly via email at ${business.identity.humanEmail}, WhatsApp at ${business.identity.whatsappSupportUrl}, or use the booking page: ${business.identity.bookingUrl}.`,

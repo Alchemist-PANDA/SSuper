@@ -281,7 +281,7 @@ export const adminApi = {
     });
   },
 
-  setupOwner(input: { email: string; password: string; displayName?: string }): Promise<{ success: boolean; user: Record<string, unknown> }> {
+  setupOwner(input: { email: string; password: string; displayName?: string; adminToken?: string }): Promise<{ success: boolean; user: Record<string, unknown> }> {
     return adminFetch("/api/admin/setup-owner", {
       method: "POST",
       body: JSON.stringify(input),

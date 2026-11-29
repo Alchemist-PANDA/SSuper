@@ -367,3 +367,128 @@ test("7. Password Change for Authenticated User", async () => {
   const newLogin = await auth.login("changepass@test.com", "UpdatedPassword456!", "127.0.0.1");
   assert.ok(newLogin !== null);
 });
+
+test("8. Public forgot-password NEVER exposes resetToken in response", async () => {
+  const { auth, d1 } = setupTestEnvironment();
+
+  await auth.createUser({
+    businessId: "biz_sec",
+    email: "victim@sec.com",
+    displayName: "Victim User",
+    password: "VictimPassword123!",
+    role: "business_admin",
+  });
+
+  const req = new Request("http://localhost/api/crm/forgot-password", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "victim@sec.com" }),
+  });
+
+  const res = await callCrm(d1, req);
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.success, true);
+  assert.equal(json.resetToken, undefined, "Public forgot-password MUST NOT leak resetToken");
+  assert.equal(json.expiresAt, undefined);
+});
+
+test("9. Expiration & Tenant Binding: Expired invitations and password resets rejected", async () => {
+  const { auth, d1 } = setupTestEnvironment();
+
+  const admin = await auth.createUser({
+    businessId: "biz_bound",
+    email: "admin@bound.com",
+    displayName: "Bound Admin",
+    password: "BoundPassword123!",
+    role: "business_admin",
+  });
+
+  // Expired invitation
+  const expiredInvite = await auth.createInvitation({
+    businessId: "biz_bound",
+    email: "expired.rep@bound.com",
+    role: "sales_rep",
+    invitedBy: admin.id,
+    expiresInHours: -1, // Already expired
+  });
+
+  const retrievedExpired = await auth.getInvitationByToken(expiredInvite.inviteToken);
+  assert.equal(retrievedExpired, null, "Expired invitation must not be retrievable");
+  await assert.rejects(
+    async () => auth.acceptInvitation(expiredInvite.inviteToken, "NewPass123!"),
+    /Invalid or expired invitation token/,
+  );
+
+  // Tenant binding: valid invite binds user strictly to invitation businessId
+  const validInvite = await auth.createInvitation({
+    businessId: "biz_bound",
+    email: "bound.rep@bound.com",
+    role: "sales_rep",
+    invitedBy: admin.id,
+  });
+  const accepted = await auth.acceptInvitation(validInvite.inviteToken, "RepPassword123!");
+  assert.equal(accepted.businessId, "biz_bound");
+
+  // Expired password reset token
+  const reset = await auth.createPasswordReset("admin@bound.com");
+  assert.ok(reset !== null);
+  await d1.prepare("UPDATE crm_password_resets SET expires_at = ? WHERE used_at IS NULL")
+    .bind(new Date(Date.now() - 60_000).toISOString())
+    .run();
+
+  const expiredResetOk = await auth.resetPassword(reset.resetToken, "BrandNewPass999!");
+  assert.equal(expiredResetOk, false, "Expired password reset token must be rejected");
+});
+
+test("10. Admin-Issued Recovery Link enforces Tenant Isolation & Role Hierarchy", async () => {
+  const { auth, d1 } = setupTestEnvironment();
+
+  const adminA = await auth.createUser({
+    businessId: "biz_a",
+    email: "admin@a.com",
+    displayName: "Admin A",
+    password: "AdminAPass123!",
+    role: "business_admin",
+  });
+  const repA = await auth.createUser({
+    businessId: "biz_a",
+    email: "rep@a.com",
+    displayName: "Rep A",
+    password: "RepAPass123!",
+    role: "sales_rep",
+  });
+  const repB = await auth.createUser({
+    businessId: "biz_b",
+    email: "rep@b.com",
+    displayName: "Rep B",
+    password: "RepBPass123!",
+    role: "sales_rep",
+  });
+
+  const loginA = await auth.login("admin@a.com", "AdminAPass123!", "127.0.0.1");
+
+  // Cross-tenant recovery link request -> 403
+  const crossReq = new Request(`http://localhost/api/crm/users/${repB.id}/reset-link`, {
+    method: "POST",
+    headers: {
+      Cookie: `crm_session=${loginA.sessionToken}`,
+      "X-CRM-CSRF": loginA.csrfToken,
+    },
+  });
+  const crossRes = await callCrm(d1, crossReq);
+  assert.equal(crossRes.status, 403);
+
+  // Same-tenant rep recovery link -> 200
+  const validReq = new Request(`http://localhost/api/crm/users/${repA.id}/reset-link`, {
+    method: "POST",
+    headers: {
+      Cookie: `crm_session=${loginA.sessionToken}`,
+      "X-CRM-CSRF": loginA.csrfToken,
+    },
+  });
+  const validRes = await callCrm(d1, validReq);
+  assert.equal(validRes.status, 200);
+  const validJson = await validRes.json();
+  assert.ok(validJson.resetUrl.startsWith("/crm?reset="));
+});

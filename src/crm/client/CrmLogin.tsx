@@ -87,11 +87,11 @@ export function CrmLogin() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: email.trim() }),
         });
-        const data = await res.json() as { message?: string; resetToken?: string };
-        setSuccess(data.message || "Password recovery initiated.");
-        if (data.resetToken) {
-          setSuccess(`Recovery token generated: ${data.resetToken}. You may use the Reset Password form.`);
-        }
+        const data = await res.json() as { message?: string };
+        setSuccess(
+          data.message ||
+            "If an active account exists with this email, a recovery request has been logged. Contact your administrator for your one-time recovery link.",
+        );
       } else if (mode === "reset") {
         if (!password || password.length < 8) {
           setError("Password must be at least 8 characters.");
