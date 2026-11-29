@@ -1,59 +1,64 @@
-# AI-10-SALES — Final Production Completion & Unified Auth Report
+# AI-10-SALES — Final Production Completion & Consolidated Verification Report
 
-## 1. Release Summary
-The **AI-10-Sales Multi-Tenant Platform & Native CRM** authentication, role-based access control (RBAC), account provisioning, and credential security upgrades have been implemented, verified, and deployed to production.
-
+## 1. Final Release Summary
 - **Production Worker:** `ai-super-sales-agent-x-production`
 - **Production URL:** `https://ai-super-sales-agent-x-production.city-science-academy-digital-campus.workers.dev`
-- **Production Version ID:** `f5fa11d7-a8fb-4182-98ba-58ff00522fa3`
+- **Production Version ID:** `6b39162a-47a7-498d-8d42-a9f9a8fa6adf`
 - **Staging Worker:** `ai-super-sales-agent-x-staging`
 - **Staging URL:** `https://ai-super-sales-agent-x-staging.city-science-academy-digital-campus.workers.dev`
-- **Staging Version ID:** `8cec0536-6f76-4b90-ba52-b6e92b8f8928`
-- **Git Commit:** `d834c0e` (branch `master`)
+- **Staging Version ID:** `602634f5-42c9-4487-aa75-7b207166e6e7`
+- **Implementation Commit:** `5b3747b` (branch `master`)
+- **Database Migration:** `0004_auth_and_platform_owner.sql` applied remotely (`--remote`) to both `ai-sales-registry-staging` and `ai-sales-registry-production`
+- **Recoverable Production D1 Backup:** `backups/prod_d1_backup_final.sql` (verified restorable into SQLite with all `10` businesses intact)
 
 ---
 
-## 2. Security & Credential Hardening
-1. **Independent Secret Rotation:**
-   - Rotated `ADMIN_TOKEN` secrets independently for both `staging` and `production` Cloudflare Workers via `scripts/rotate_admin_tokens.mjs` and `wrangler secret put ADMIN_TOKEN`.
-   - Previous tokens were verified invalidated (`401 Unauthorized` on both environments).
-   - New tokens are stored strictly in gitignored local files (`.production_admin_token`, `.staging_admin_token`) and are never printed in logs, chat, or client bundles.
-2. **Git & Bundle Audit:**
-   - Verified no raw tokens or secrets exist in Git history or built frontend assets (`public/assets/index-ClSjIS6d.js`, `public/assets/index-PUSS8lKB.css`).
-3. **Database Schema Migration (`0004_auth_and_platform_owner.sql`):**
-   - Applied additive, idempotent schema updates (`crm_password_resets` and `crm_invitations`) to both `ai-sales-registry-staging` and `ai-sales-registry-production` D1 databases (`--remote`), preserving all existing businesses, CRM records, and conversations.
+## 2. Priority 1 — Authentication Acceptance & Security Hardening
+- **Exposed Token Invalidation & Rotation:** `ADMIN_TOKEN` rotated independently on staging and production via `scripts/rotate_admin_tokens.mjs`. Previous tokens return `401`. New tokens are stored strictly in gitignored files (`.production_admin_token`, `.staging_admin_token`, `.production_session_secret`, `backups/`).
+- **First-Time `platform_owner` Setup Protection (`src/server.ts`, `src/admin/ControlCenter.tsx`, `src/admin/api.ts`):** Closed an unauthenticated bootstrap gap on `POST /api/admin/setup-owner` so it **always** requires administrative authorization (`auth.authorized` or matching `ADMIN_TOKEN`), even when `ownerCount === 0`. Verified on live staging and production (`401` on unauthenticated `setup-owner`).
+- **Password Recovery Security (`src/crm/routes.ts`, `src/crm/client/CrmLogin.tsx`):**
+  - Confirmed no external email delivery service (SMTP/Resend/SendGrid) is bound to the Worker.
+  - Removed `resetToken` and `expiresAt` from the public `POST /api/crm/forgot-password` JSON response so tokens can never be leaked to unauthenticated callers. Verified on both live staging and production.
+  - Added authenticated admin-issued out-of-band recovery link generation (`POST /api/crm/users/:userId/reset-link`) enforcing tenant isolation and role hierarchy (`business_admin` can only issue links for `sales_manager` / `sales_rep` within their own tenant).
+- **Expiration, Single-Use & Tenant Binding (`tests/unified_auth_rbac.test.mjs`):**
+  - Verified `10/10` auth & RBAC tests including expired invitation rejection, expired password reset rejection, single-use token consumption, and strict tenant binding.
+- **External / Owner Dependency:** Human `platform_owner` account on production awaits owner email/password provisioning via `/admin` → **First Setup** using `.production_admin_token` (no unauthorized owner accounts were created in production).
 
 ---
 
-## 3. Unified Authentication, RBAC & Account Provisioning
-- **Platform Owner Authentication (`src/crm/auth.ts`, `src/server.ts`, `src/admin/ControlCenter.tsx`):**
-  - Replaced the customer-facing raw token prompt with a secure email-and-password login interface (`PBKDF2-SHA256`), including "Email Login", "Admin Key" (for server/CLI fallback), and "First Setup" (`POST /api/admin/setup-owner`).
-  - Password management (`POST /api/admin/change-password`, `POST /api/crm/change-password`) and account recovery (`POST /api/crm/forgot-password`, `POST /api/crm/reset-password`) with one-time hashed tokens, 1-hour expiry, and automatic session revocation on reset.
-  - Rate limiting and CSRF validation (`X-Apex-Admin-CSRF` / `X-CRM-CSRF`) enforced on authentication and mutation routes.
-- **Unified `/admin` and `/crm` Session Experience:**
-  - `crm_session` HttpOnly cookie (`Path=/; HttpOnly; SameSite=Lax; Secure`) grants `platform_owner` seamless access to both Control Center (`/admin`) and CRM views (`/crm`) with dynamic tenant switching (`GET /api/crm/me` returns the business list and `X-Business-Id` header/query selection).
-- **4-Role RBAC & Strict Isolation:**
-  - `platform_owner`: Full platform administration and cross-tenant CRM access.
-  - `business_admin`: Tenant-scoped CRM administration; can invite/provision only `sales_manager` or `sales_rep` (attempts to create `business_admin` or `platform_owner` return `403`).
-  - `sales_manager` / `sales_rep`: Strictly scoped to their assigned business; cross-tenant access via `X-Business-Id` or `business_id` is rejected with `403`, and `/api/admin/*` access is rejected with `401`/`403`.
-- **Zero-Plaintext-Password Invitations (`src/admin/CrmManagementTab.tsx`, `src/admin/OnboardingWizard.tsx`, `src/crm/client/CrmLogin.tsx`):**
-  - Business admins and reps can be provisioned via one-time cryptographic invite tokens (`/crm?invite=<token>`), allowing users to set their own initial password without transmitting plaintext passwords.
+## 3. Priority 2 — AI Sales Engine
+- **Conversation Memory & Qualification Context (`src/server.ts`):** Injected structured `CONVERSATION_MEMORY` (`stage`, `leadScore`, `qualificationStatus`, `humanHandoverRequested`, `bookingIntent`, `consentGranted`, `knownContact`, `qualification`) into the AI provider system prompt so the model never re-asks already-captured customer information.
+- **Multilingual Capabilities (`src/server.ts`, `src/contact.ts`, `src/consultative_engine.ts`):**
+  - Added explicit `MULTILINGUAL` prompt directives to reply in the customer's exact language while preserving verified business pricing, tiers, and policies.
+  - Expanded `extractVerifiedContactInfo` (`src/contact.ts`) and `generateConsultativeSalesResponse` (`src/consultative_engine.ts`) with multilingual consent, consent-withdrawal, and human escalation phrases (Spanish, French, Portuguese, German alongside English).
 
 ---
 
-## 4. Verification Evidence
-| Verification Suite / Check | Scope | Result |
+## 4. Priority 3 & 4 — Sales Automation & End-to-End Sales Lifecycle
+- **Automation Execution Visibility (`src/server.ts`, `src/automation.ts`, `src/crm/data.ts`):**
+  - Updated `ChatAgent` DO-to-D1 sync so every qualified lead (`score >= 70`), `human_handover_alert`, or `appointment_request` records an explicit execution state in `crm_automation_executions` (`executed` / `failed` when webhook is configured with HMAC-SHA256 signing, or `cancelled` when no webhook URL is configured for the tenant).
+- **Verified E2E Lifecycle (`tests/e2e_sales_lifecycle.test.mjs`):**
+  - Verified the full pipeline end-to-end: customer inquiry → qualification → multilingual Spanish consented contact capture → multilingual human handover → D1 Native CRM (`processLeadEvent`) → round-robin rep assignment → urgent priority → sales activity → auto-created follow-up task → HMAC-signed webhook dispatch (`executed`) → consent withdrawal PII redaction (`[Consent Withdrawn]`).
+- **External Blocker Observed on Live Cloudflare Durable Objects Free Tier:**
+  - During live staging WebSocket testing (`scripts/verify_e2e_lifecycle_staging.mjs`), `wrangler tail` captured: `SqlError: SQL query failed: Exceeded allowed rows read in Durable Objects free tier.` when instantiating `ChatAgent` (`_ensureSchema`).
+  - Live Workers AI inference and WebSocket Durable Object execution on Cloudflare require upgrading the Cloudflare account (`79035b9e8ef2ec2993eec4c5dd11c62d`) from the Durable Objects Free Tier (or waiting for the daily DO SQLite rows-read quota reset).
+
+---
+
+## 5. Priority 5 — Ten-Tenant Configuration Audit
+- **Why Only 4 of 10 Production Businesses Are Active:**
+  - Inspected all 10 records in `ai-sales-registry-production` via `GET /api/admin/businesses`:
+    - `4` are `active` (`qa-prod-crm-a/b-mx1pou0l`, `qa-prod-crm-a/b-mx1kwhba`).
+    - `6` are intentionally `paused` from prior hardening/smoke verification (`qa-prod-hardening-883882`, `qa-prod-hardening-400044`, `qa-prod-hardening-265094`, `qa-prod-fix-244522`, `qa-prod-smoke-160071`, `qa-prod-smoke-102616`). Per directive, intentionally paused businesses were left untouched.
+  - All 10 canonical industry businesses (`prod-realty-0696` through `prod-hospitality-0696`) were verified active on staging via `tests/test_canonical_10_live.mjs` (`10/10` session handshakes + Control Center pause/reactivate).
+
+---
+
+## 6. Priority 6 & 7 — Verification Evidence
+| Check / Suite | Scope | Result |
 | :--- | :--- | :--- |
-| `npm test` | Full unit & integration suite (incl. `tests/unified_auth_rbac.test.mjs`) | **107/107 passed** (0 failed) |
-| `npm run test:multi` | Multi-tenant isolation, security & CRM suite | **80/80 passed** (0 failed) |
-| `node scripts/verify_staging_unified_auth.mjs` | Live staging: owner bootstrap, unified cookie across `/api/admin/overview` & `/api/crm/me` (75 businesses), invite accept, `sales_rep` rejected (`401`) from `/api/admin/overview` | **Passed** |
-| `node tests/test_canonical_10_live.mjs` | Live staging: all 10 canonical industry tenants session issuance + Control Center suspend (`503`) / reactivate (`200`) | **Passed (10/10)** |
-| `node scripts/verify_prod_safe.mjs` | Live production (non-disruptive): `/admin` & `/crm` serving `index-ClSjIS6d.js`, unauthenticated `/api/crm/me` `401`, invalid login `401`, rotated `ADMIN_TOKEN` overview intact (`10` businesses, `4` active) | **Passed** |
-
----
-
-## 5. Next Operational Step (First-Time Production Owner Setup)
-To establish your production `platform_owner` email-and-password login without exposing any credentials in chat:
-1. Open the Control Center at `/admin` on production.
-2. Select the **First Setup** tab (or authenticate once using the rotated token stored locally in `.production_admin_token` to bootstrap your `platform_owner` email and password).
-3. Sign in with your new email and password to manage both `/admin` and `/crm` seamlessly.
+| `npm test` | Full unit, security, AI rules, CRM & E2E lifecycle suite | **111/111 passed** (0 failed) |
+| `npm run test:multi` | Multi-tenant isolation, RBAC, CRM & E2E suite | **84/84 passed** (0 failed) |
+| D1 Backup & Restore | `wrangler d1 export` + SQLite `:memory:` restore check | **Passed** (`10` businesses restored) |
+| `tests/test_canonical_10_live.mjs` | Live staging 10 canonical industry tenants + suspend/reactivate | **Passed (10/10)** |
+| `scripts/verify_prod_safe.mjs` | Live production bundle (`index-iYUpPRPM.js`), `setup-owner` `401`, `forgot-password` no leak, `/api/crm/me` `401`, overview intact (`10` businesses, `4` active) | **Passed** |
