@@ -83,37 +83,55 @@ export class CentralCRM {
     );
     CREATE INDEX IF NOT EXISTS owner_leads_category_activity ON owner_leads(category,last_activity);
     CREATE INDEX IF NOT EXISTS owner_leads_followup_activity ON owner_leads(follow_up_status,last_activity);
-    CREATE INDEX IF NOT EXISTS crm_events_due ON crm_events(status, next_retry);`);
-    try {
-      this.storage.sql.exec(
-        "ALTER TABLE inference_queue ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0",
-      );
-    } catch {
-      // Column already exists
-    }
-    if (!this.storage.sql.exec("SELECT 1 FROM owner_leads LIMIT 1").toArray().length) {
-      const historical = this.storage.sql
-        .exec<{ payload: string }>(
-          "SELECT payload FROM crm_events ORDER BY created_at DESC LIMIT 5000",
-        )
-        .toArray()
-        .reverse();
-      for (const row of historical) {
-        try {
-          this.enqueue(JSON.parse(row.payload) as CRMEvent);
-        } catch {
-          /* Ignore legacy rows that predate the current event contract. */
+    CREATE INDEX IF NOT EXISTS crm_events_due ON crm_events(status, next_retry);
+    CREATE INDEX IF NOT EXISTS crm_events_created_at ON crm_events(created_at DESC);
+    CREATE INDEX IF NOT EXISTS usage_counters_expires ON usage_counters(expires);`);
+    const backfilled = this.storage.sql
+      .exec<{ value: string }>("SELECT value FROM crm_meta WHERE key = 'owner_leads_backfilled'")
+      .toArray()[0]?.value;
+    if (backfilled !== "1") {
+      try {
+        this.storage.sql.exec(
+          "ALTER TABLE inference_queue ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0",
+        );
+      } catch {
+        // Column already exists
+      }
+      if (
+        !this.storage.sql.exec("SELECT 1 FROM owner_leads LIMIT 1").toArray().length &&
+        this.storage.sql.exec("SELECT 1 FROM crm_events LIMIT 1").toArray().length
+      ) {
+        const historical = this.storage.sql
+          .exec<{ payload: string }>(
+            "SELECT payload FROM crm_events ORDER BY created_at DESC LIMIT 5000",
+          )
+          .toArray()
+          .reverse();
+        for (const row of historical) {
+          try {
+            this.enqueue(JSON.parse(row.payload) as CRMEvent);
+          } catch {
+            /* Ignore legacy rows that predate the current event contract. */
+          }
         }
       }
+      this.storage.sql.exec(
+        "INSERT OR REPLACE INTO crm_meta (key, value) VALUES ('owner_leads_backfilled', '1')",
+      );
     }
   }
+
+  private lastCounterPruneAt = 0;
 
   take(key: string, limit: number, windowMs: number): boolean {
     if (limit === 0) return false;
     const now = Date.now(),
       bucket = `${key}:${Math.floor(now / windowMs)}`;
     return this.storage.transactionSync(() => {
-      this.storage.sql.exec("DELETE FROM usage_counters WHERE expires < ?", now);
+      if (now - this.lastCounterPruneAt > 60_000) {
+        this.storage.sql.exec("DELETE FROM usage_counters WHERE expires < ?", now);
+        this.lastCounterPruneAt = now;
+      }
       const found = this.storage.sql
         .exec<{ count: number }>("SELECT count FROM usage_counters WHERE key = ?", bucket)
         .toArray()[0];
@@ -426,7 +444,9 @@ export class CentralCRM {
           "SELECT status, count(*) AS count, last_error FROM crm_leads GROUP BY status,last_error",
         )
         .toArray(),
-      usage: this.storage.sql.exec("SELECT * FROM usage_counters").toArray(),
+      usage: this.storage.sql
+        .exec("SELECT * FROM usage_counters WHERE expires >= ? LIMIT 50", Date.now())
+        .toArray(),
     };
   }
   recover(): void {
@@ -558,22 +578,25 @@ export class CentralCRM {
     try {
       const adapter = await this.adapter();
       await this.initialize(adapter);
+      const leadCache = new Map<string, LeadRow | undefined>();
+      const getLeadRow = (leadId: string): LeadRow | undefined => {
+        if (!leadCache.has(leadId)) {
+          leadCache.set(
+            leadId,
+            this.storage.sql
+              .exec<LeadRow>("SELECT * FROM crm_leads WHERE lead_id=?", leadId)
+              .toArray()[0],
+          );
+        }
+        return leadCache.get(leadId);
+      };
       const eligible = batch.filter((event) => {
-        const lead = this.storage.sql
-          .exec<{ status: string }>("SELECT status FROM crm_leads WHERE lead_id=?", event.lead_id)
-          .toArray()[0];
-        const eventStatus = this.storage.sql
-          .exec<{ status: string }>(
-            "SELECT status FROM crm_events WHERE event_id=?",
-            event.event_id,
-          )
-          .toArray()[0]?.status;
-        return (
-          lead?.status !== "blocked" && (eventStatus === "pending" || eventStatus === "processing")
-        );
+        const lead = getLeadRow(event.lead_id);
+        return lead?.status !== "blocked";
       });
       if (!eligible.length) return;
       this.reserve(eligible);
+      leadCache.clear();
       const writes: {
         tab: "leads" | "events";
         row: number;
@@ -583,9 +606,8 @@ export class CentralCRM {
       const addedLeads = new Set<string>();
       for (const item of eligible) {
         const event = JSON.parse(item.payload) as CRMEvent;
-        const lead = this.storage.sql
-          .exec<LeadRow>("SELECT * FROM crm_leads WHERE lead_id=?", item.lead_id)
-          .toArray()[0];
+        const lead = getLeadRow(item.lead_id);
+        if (!lead) continue;
         if (!addedLeads.has(item.lead_id)) {
           const record = JSON.parse(lead.payload) as CRMLeadRecord;
           writes.push({

@@ -121,6 +121,7 @@ export class ChatAgent extends AIChatAgent<Env> {
   private currentLead!: LeadState;
   private arrivalTime: string = new Date().toISOString();
   private firstMessageTime?: string;
+  private hasTrackedEvents = false;
 
   private config!: RuntimeConfig;
   private crm!: CentralCRM;
@@ -458,8 +459,11 @@ export class ChatAgent extends AIChatAgent<Env> {
 
   private queueCurrentLead() {
     const lead = this.currentLead;
-    const tracked =
-      [...this.sql<{ present: number }>`SELECT 1 FROM sales_events LIMIT 1`].length > 0;
+    if (!this.hasTrackedEvents) {
+      this.hasTrackedEvents =
+        [...this.sql<{ present: number }>`SELECT 1 FROM sales_events LIMIT 1`].length > 0;
+    }
+    const tracked = this.hasTrackedEvents;
     if (
       !tracked &&
       !lead.contact.consent &&
@@ -1366,7 +1370,7 @@ export default {
         const pausedCount = businesses.filter((b) => b.status === "paused").length;
         const onboardingCount = businesses.filter((b) => b.status === "onboarding").length;
 
-        // Query CRM health from coordinators for top businesses
+        // Query CRM health directly from D1 (zero Durable Object wakeups or DO SQLite row reads)
         const crmStatuses: {
           businessId: string;
           slug: string;
@@ -1374,31 +1378,28 @@ export default {
           delivered: number;
           blocked: number;
         }[] = [];
-        for (const b of businesses.slice(0, 10)) {
+        const topBusinesses = businesses.slice(0, 10);
+        if (env.DB && topBusinesses.length > 0) {
+          const deliveryMap = new Map<string, { pending: number; delivered: number; blocked: number }>();
           try {
-            const coord = await getAgentByName(env.ChatAgent, `crm~${b.id}`);
-            const metrics = await coord.crmMetrics();
-            const pending =
-              (metrics.sync as { status: string; count: number }[])?.find(
-                (s) => s.status === "pending",
-              )?.count || 0;
-            const delivered =
-              (metrics.sync as { status: string; count: number }[])?.find(
-                (s) => s.status === "delivered",
-              )?.count || 0;
-            const blocked =
-              (metrics.sync as { status: string; count: number }[])?.find(
-                (s) => s.status === "blocked",
-              )?.count || 0;
-            crmStatuses.push({ businessId: b.id, slug: b.slug, pending, delivered, blocked });
+            const { results } = await env.DB
+              .prepare(
+                "SELECT business_id, processing_status, COUNT(*) as count FROM crm_event_delivery GROUP BY business_id, processing_status",
+              )
+              .all<{ business_id: string; processing_status: string; count: number }>();
+            for (const row of results || []) {
+              const cur = deliveryMap.get(row.business_id) || { pending: 0, delivered: 0, blocked: 0 };
+              if (row.processing_status === "delivered") cur.delivered += Number(row.count || 0);
+              else if (row.processing_status === "failed" || row.processing_status === "blocked") cur.blocked += Number(row.count || 0);
+              else cur.pending += Number(row.count || 0);
+              deliveryMap.set(row.business_id, cur);
+            }
           } catch {
-            crmStatuses.push({
-              businessId: b.id,
-              slug: b.slug,
-              pending: 0,
-              delivered: 0,
-              blocked: 0,
-            });
+            // crm_event_delivery table may not exist in minimal environments
+          }
+          for (const b of topBusinesses) {
+            const counts = deliveryMap.get(b.id) || { pending: 0, delivered: 0, blocked: 0 };
+            crmStatuses.push({ businessId: b.id, slug: b.slug, ...counts });
           }
         }
 
