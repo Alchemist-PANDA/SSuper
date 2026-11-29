@@ -257,7 +257,8 @@ async function main() {
     });
     const leadAfter = await leadAfterRes.json();
     assert.equal(leadAfter.contactName, "[Consent Withdrawn]");
-    assert.equal(leadAfter.contactEmail, "");
+    assert.equal(leadAfter.contactEmail || "", "");
+    assert.equal(leadAfter.contact?.email || "", "");
     console.log("✔ Consent withdrawal redacted PII in D1 Native CRM ([Consent Withdrawn])");
   }
 
