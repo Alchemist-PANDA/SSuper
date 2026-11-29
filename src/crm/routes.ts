@@ -367,10 +367,12 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     }
   }
 
+  const targetBiz = getTargetBiz();
+
   // ---- Dashboard ----
   if (url.pathname === "/api/crm/dashboard" && request.method === "GET") {
     if (!hasPermission(user.role as CrmRole, "crm.analytics.read")) return error("Forbidden", 403);
-    const dashboard = await data.getDashboard(user.businessId);
+    const dashboard = await data.getDashboard(targetBiz);
     return json(dashboard);
   }
 
@@ -378,7 +380,7 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
   if (url.pathname === "/api/crm/leads" && request.method === "GET") {
     if (!hasPermission(user.role as CrmRole, "crm.leads.read")) return error("Forbidden", 403);
     const result = await data.listLeads({
-      businessId: user.businessId,
+      businessId: targetBiz,
       search: url.searchParams.get("search") || undefined,
       pipelineStage: url.searchParams.get("stage") || undefined,
       qualificationStatus: url.searchParams.get("status") || undefined,
@@ -396,11 +398,11 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
     const body = await request.json() as Record<string, unknown>;
     if (typeof body.contactId === "string" && body.contactId) {
-      const contact = await data.getContact(user.businessId, body.contactId);
+      const contact = await data.getContact(targetBiz, body.contactId);
       if (!contact) return error("Contact not found", 404);
     }
-    const lead = await data.createLead(user.businessId, body as Parameters<typeof data.createLead>[1]);
-    await data.logCrmAudit(user.businessId, user.id, "lead.create", "lead", lead.id);
+    const lead = await data.createLead(targetBiz, body as Parameters<typeof data.createLead>[1]);
+    await data.logCrmAudit(targetBiz, user.id, "lead.create", "lead", lead.id);
     return json(lead, 201);
   }
 
@@ -412,72 +414,72 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
 
     if (!subPath && request.method === "GET") {
       if (!hasPermission(user.role as CrmRole, "crm.leads.read")) return error("Forbidden", 403);
-      const lead = await data.getLead(user.businessId, leadId);
+      const lead = await data.getLead(targetBiz, leadId);
       if (!lead) return error("Lead not found", 404);
       return json(lead);
     }
 
     if (!subPath && (request.method === "PUT" || request.method === "PATCH")) {
       if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
-      const existing = await data.getLead(user.businessId, leadId);
+      const existing = await data.getLead(targetBiz, leadId);
       if (!existing) return error("Lead not found", 404);
       const body = await request.json() as Record<string, unknown>;
       if (typeof body.contactId === "string" && body.contactId) {
-        const contact = await data.getContact(user.businessId, body.contactId);
+        const contact = await data.getContact(targetBiz, body.contactId);
         if (!contact) return error("Contact not found", 404);
       }
-      const lead = await data.updateLead(user.businessId, leadId, body);
-      await data.logCrmAudit(user.businessId, user.id, "lead.update", "lead", leadId, { changes: Object.keys(body) });
+      const lead = await data.updateLead(targetBiz, leadId, body);
+      await data.logCrmAudit(targetBiz, user.id, "lead.update", "lead", leadId, { changes: Object.keys(body) });
       return json(lead);
     }
 
     if (!subPath && request.method === "DELETE") {
       if (!hasPermission(user.role as CrmRole, "crm.leads.delete")) return error("Forbidden", 403);
-      const existing = await data.getLead(user.businessId, leadId);
+      const existing = await data.getLead(targetBiz, leadId);
       if (!existing) return error("Lead not found", 404);
-      await data.deleteLead(user.businessId, leadId);
-      await data.logCrmAudit(user.businessId, user.id, "lead.delete", "lead", leadId);
+      await data.deleteLead(targetBiz, leadId);
+      await data.logCrmAudit(targetBiz, user.id, "lead.delete", "lead", leadId);
       return json({ success: true });
     }
 
     // Activities for a lead
     if (subPath === "/activities" && request.method === "GET") {
       if (!hasPermission(user.role as CrmRole, "crm.activities.read")) return error("Forbidden", 403);
-      const existing = await data.getLead(user.businessId, leadId);
+      const existing = await data.getLead(targetBiz, leadId);
       if (!existing) return error("Lead not found", 404);
-      const activities = await data.getActivities(user.businessId, leadId);
+      const activities = await data.getActivities(targetBiz, leadId);
       return json(activities);
     }
 
     if (subPath === "/activities" && request.method === "POST") {
       if (!hasPermission(user.role as CrmRole, "crm.activities.write")) return error("Forbidden", 403);
-      const existing = await data.getLead(user.businessId, leadId);
+      const existing = await data.getLead(targetBiz, leadId);
       if (!existing) return error("Lead not found", 404);
       const body = await request.json() as { activityType?: string; title?: string; subject?: string; description?: string; body?: string };
       const title = body.title || body.subject || "Note";
       const description = body.description || body.body || "";
       const activityType = body.activityType || "note";
-      const activity = await data.createActivity(user.businessId, { leadId, userId: user.id, activityType, title, description });
-      await data.logCrmAudit(user.businessId, user.id, "activity.create", "activity", activity.id, { leadId });
+      const activity = await data.createActivity(targetBiz, { leadId, userId: user.id, activityType, title, description });
+      await data.logCrmAudit(targetBiz, user.id, "activity.create", "activity", activity.id, { leadId });
       return json(activity, 201);
     }
 
     // Tasks for a lead
     if (subPath === "/tasks" && request.method === "GET") {
       if (!hasPermission(user.role as CrmRole, "crm.tasks.read")) return error("Forbidden", 403);
-      const existing = await data.getLead(user.businessId, leadId);
+      const existing = await data.getLead(targetBiz, leadId);
       if (!existing) return error("Lead not found", 404);
-      const tasks = await data.listTasks(user.businessId, { leadId });
+      const tasks = await data.listTasks(targetBiz, { leadId });
       return json(tasks);
     }
 
     if (subPath === "/tasks" && request.method === "POST") {
       if (!hasPermission(user.role as CrmRole, "crm.tasks.write")) return error("Forbidden", 403);
-      const existing = await data.getLead(user.businessId, leadId);
+      const existing = await data.getLead(targetBiz, leadId);
       if (!existing) return error("Lead not found", 404);
       const body = await request.json() as { title: string; description?: string; dueDate?: string; priority?: string; assignedTo?: string };
-      const task = await data.createTask(user.businessId, { leadId, title: body.title, description: body.description, dueDate: body.dueDate, priority: body.priority, assignedTo: body.assignedTo });
-      await data.logCrmAudit(user.businessId, user.id, "task.create", "task", task.id, { leadId });
+      const task = await data.createTask(targetBiz, { leadId, title: body.title, description: body.description, dueDate: body.dueDate, priority: body.priority, assignedTo: body.assignedTo });
+      await data.logCrmAudit(targetBiz, user.id, "task.create", "task", task.id, { leadId });
       return json(task, 201);
     }
   }
@@ -485,9 +487,9 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
   // ---- Pipeline ----
   if (url.pathname === "/api/crm/pipeline" && request.method === "GET") {
     if (!hasPermission(user.role as CrmRole, "crm.pipeline.read")) return error("Forbidden", 403);
-    const stages = await data.ensurePipelineStages(user.businessId);
+    const stages = await data.ensurePipelineStages(targetBiz);
     // Get leads grouped by stage
-    const leadsResult = await data.listLeads({ businessId: user.businessId, limit: 100 });
+    const leadsResult = await data.listLeads({ businessId: targetBiz, limit: 100 });
     const pipeline = stages.map((s) => ({
       ...s,
       leads: leadsResult.leads.filter((l) => {
@@ -502,9 +504,10 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
   // ---- Tasks ----
   if (url.pathname === "/api/crm/tasks" && request.method === "GET") {
     if (!hasPermission(user.role as CrmRole, "crm.tasks.read")) return error("Forbidden", 403);
-    const tasks = await data.listTasks(user.businessId, {
+    const tasks = await data.listTasks(targetBiz, {
       status: url.searchParams.get("status") || undefined,
       assignedTo: url.searchParams.get("assigned") || undefined,
+      leadId: url.searchParams.get("lead_id") || undefined,
     });
     return json(tasks);
   }
@@ -513,22 +516,22 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     if (!hasPermission(user.role as CrmRole, "crm.tasks.write")) return error("Forbidden", 403);
     const body = await request.json() as { leadId?: string; title: string; description?: string; dueDate?: string; priority?: string; assignedTo?: string };
     if (body.leadId) {
-      const existingLead = await data.getLead(user.businessId, body.leadId);
+      const existingLead = await data.getLead(targetBiz, body.leadId);
       if (!existingLead) return error("Lead not found", 404);
     }
-    const task = await data.createTask(user.businessId, { leadId: body.leadId, title: body.title, description: body.description, dueDate: body.dueDate, priority: body.priority, assignedTo: body.assignedTo });
-    await data.logCrmAudit(user.businessId, user.id, "task.create", "task", task.id, { leadId: body.leadId });
+    const task = await data.createTask(targetBiz, { leadId: body.leadId, title: body.title, description: body.description, dueDate: body.dueDate, priority: body.priority, assignedTo: body.assignedTo });
+    await data.logCrmAudit(targetBiz, user.id, "task.create", "task", task.id, { leadId: body.leadId });
     return json(task, 201);
   }
 
   const taskMatch = url.pathname.match(/^\/api\/crm\/tasks\/([^/]+)$/);
   if (taskMatch && (request.method === "PUT" || request.method === "PATCH")) {
     if (!hasPermission(user.role as CrmRole, "crm.tasks.write")) return error("Forbidden", 403);
-    const existingTask = await data.getTask(user.businessId, taskMatch[1]);
+    const existingTask = await data.getTask(targetBiz, taskMatch[1]);
     if (!existingTask) return error("Task not found", 404);
     const body = await request.json() as Record<string, unknown>;
-    const task = await data.updateTask(user.businessId, taskMatch[1], body as Parameters<typeof data.updateTask>[2]);
-    await data.logCrmAudit(user.businessId, user.id, "task.update", "task", taskMatch[1]);
+    const task = await data.updateTask(targetBiz, taskMatch[1], body as Parameters<typeof data.updateTask>[2]);
+    await data.logCrmAudit(targetBiz, user.id, "task.update", "task", taskMatch[1]);
     return json(task);
   }
 
@@ -536,17 +539,17 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
   if ((url.pathname === "/api/crm/export/leads" || url.pathname === "/api/crm/export/csv") && request.method === "GET") {
     if (!hasPermission(user.role as CrmRole, "crm.leads.export")) return error("Forbidden", 403);
     const result = await data.listLeads({
-      businessId: user.businessId,
+      businessId: targetBiz,
       pipelineStage: url.searchParams.get("stage") || undefined,
       limit: 1000,
     });
     const csv = data.exportLeadsCsv(result.leads);
-    await data.logCrmAudit(user.businessId, user.id, "leads.export", "export", undefined, { count: result.leads.length });
+    await data.logCrmAudit(targetBiz, user.id, "leads.export", "export", undefined, { count: result.leads.length });
     return new Response(csv, {
       headers: {
         ...corsHeaders,
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="leads-${user.businessId}-${new Date().toISOString().slice(0, 10)}.csv"`,
+        "Content-Disposition": `attachment; filename="leads-${targetBiz}-${new Date().toISOString().slice(0, 10)}.csv"`,
       },
     });
   }
@@ -670,15 +673,15 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
   // ---- Automations & Missed Follow-Up Detection ----
   if (url.pathname === "/api/crm/automations" && request.method === "GET") {
     if (!hasPermission(user.role as CrmRole, "crm.analytics.read")) return error("Forbidden", 403);
-    const executions = await data.listAutomationExecutions(user.businessId);
+    const executions = await data.listAutomationExecutions(targetBiz);
     return json({ executions });
   }
 
   if (url.pathname === "/api/crm/automations/check-followups" && request.method === "POST") {
     if (!hasPermission(user.role as CrmRole, "crm.tasks.write")) return error("Forbidden", 403);
-    const result = await data.detectMissedFollowUps(user.businessId);
+    const result = await data.detectMissedFollowUps(targetBiz);
     if (result.escalatedCount > 0) {
-      await data.recordAutomationExecution(user.businessId, {
+      await data.recordAutomationExecution(targetBiz, {
         eventId: `followup_${Date.now()}`,
         automationType: "missed_followup_escalation",
         executionState: "executed",
@@ -691,7 +694,7 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
   // ---- Analytics ----
   if (url.pathname === "/api/crm/analytics" && request.method === "GET") {
     if (!hasPermission(user.role as CrmRole, "crm.analytics.read")) return error("Forbidden", 403);
-    const dashboard = await data.getDashboard(user.businessId);
+    const dashboard = await data.getDashboard(targetBiz);
     return json(dashboard);
   }
 
@@ -700,7 +703,7 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     if (!hasPermission(user.role as CrmRole, "crm.audit.read")) return error("Forbidden", 403);
     const { results } = await db
       .prepare("SELECT * FROM crm_audit_logs WHERE business_id = ? ORDER BY created_at DESC LIMIT 100")
-      .bind(user.businessId)
+      .bind(targetBiz)
       .all<Record<string, unknown>>();
     return json(results || []);
   }
