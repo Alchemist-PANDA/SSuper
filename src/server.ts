@@ -35,6 +35,7 @@ import { handleCrmRoutes } from "./crm/routes";
 import { CrmDataService } from "./crm/data";
 import { CrmAuthService, type CrmRole, verifyPassword } from "./crm/auth";
 import { ResourceGovernor } from "./resource_governor";
+import { handleD1ChatRequest } from "./d1_chat";
 
 const UNIVERSAL_SAFETY_CONSTRAINTS = `
 CONDUCT AND SAFETY:
@@ -1852,6 +1853,24 @@ export default {
         await coordinator.retryCRM();
       }
       return Response.json(await coordinator.crmMetrics());
+    }
+
+    // ==========================================
+    // DATA PLANE: D1-First Stateless Chat SSE API
+    // POST /api/b/:idOrSlug/chat (Zero DO overhead)
+    // ==========================================
+    if (url.pathname.startsWith("/api/b/") && url.pathname.endsWith("/chat") && request.method === "POST") {
+      if (!env.DB) return new Response("Database unavailable", { status: 503, headers: corsHeaders });
+      const idOrSlug = url.pathname.split("/")[3];
+      return handleD1ChatRequest({
+        request,
+        idOrSlug,
+        db: env.DB,
+        registry: getRegistry(env),
+        env,
+        corsHeaders,
+        safetyConstraints: UNIVERSAL_SAFETY_CONSTRAINTS,
+      });
     }
 
     // ==========================================
