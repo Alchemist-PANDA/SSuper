@@ -445,6 +445,27 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     }
   }
 
+  // ---- Automations & Missed Follow-Up Detection ----
+  if (url.pathname === "/api/crm/automations" && request.method === "GET") {
+    if (!hasPermission(user.role as CrmRole, "crm.analytics.read")) return error("Forbidden", 403);
+    const executions = await data.listAutomationExecutions(user.businessId);
+    return json({ executions });
+  }
+
+  if (url.pathname === "/api/crm/automations/check-followups" && request.method === "POST") {
+    if (!hasPermission(user.role as CrmRole, "crm.tasks.write")) return error("Forbidden", 403);
+    const result = await data.detectMissedFollowUps(user.businessId);
+    if (result.escalatedCount > 0) {
+      await data.recordAutomationExecution(user.businessId, {
+        eventId: `followup_${Date.now()}`,
+        automationType: "missed_followup_escalation",
+        executionState: "executed",
+        message: `Detected ${result.overdueTasks.length} overdue tasks; escalated ${result.escalatedCount} to urgent.`,
+      });
+    }
+    return json(result);
+  }
+
   // ---- Analytics ----
   if (url.pathname === "/api/crm/analytics" && request.method === "GET") {
     if (!hasPermission(user.role as CrmRole, "crm.analytics.read")) return error("Forbidden", 403);

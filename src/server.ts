@@ -33,6 +33,7 @@ import { BUSINESS_TEMPLATES } from "./config/templates";
 import { googleToken, SheetsAdapter } from "./sheets";
 import { handleCrmRoutes } from "./crm/routes";
 import { CrmDataService } from "./crm/data";
+import { CrmAuthService, type CrmRole } from "./crm/auth";
 
 const UNIVERSAL_SAFETY_CONSTRAINTS = `
 CONDUCT AND SAFETY:
@@ -533,10 +534,54 @@ export class ChatAgent extends AIChatAgent<Env> {
           aiSummary: event.record.customer_need || event.record.next_action || "",
           conversationSessionId: event.sessionId,
           source: event.record.campaign_source || "ai_chat",
+          bookingIntent: Boolean(event.record.booking_intent),
+          humanHandoverRequested: Boolean(event.record.human_handover_requested),
         };
         try {
           const crmData = new CrmDataService(this.env.DB);
-          await crmData.processLeadEvent(bizId, payload);
+          const syncRes = await crmData.processLeadEvent(bizId, payload);
+
+          // Trigger tenant-scoped outbound sales automation on qualified leads, handovers, or booking requests
+          const shouldAutomate =
+            payload.humanHandoverRequested ||
+            payload.bookingIntent ||
+            (payload.qualificationScore || 0) >= 70;
+          if (shouldAutomate && this.automation.hasWebhook()) {
+            const automationType = payload.humanHandoverRequested
+              ? "human_handover_alert"
+              : payload.bookingIntent
+                ? "appointment_request"
+                : "qualified_lead_notification";
+            await crmData.recordAutomationExecution(bizId, {
+              eventId: event.id,
+              automationType,
+              executionState: "processing",
+              leadId: syncRes.leadId,
+              message: "Dispatching authenticated tenant webhook.",
+            });
+            const autoRes = await this.automation.dispatchTenantAutomation({
+              businessId: bizId,
+              eventId: event.id,
+              automationType,
+              payload: {
+                leadId: syncRes.leadId,
+                durableLeadId: event.leadId,
+                qualificationScore: payload.qualificationScore,
+                qualificationStatus: payload.qualificationStatus,
+                assignedTo: syncRes.assignedTo || null,
+                consentGiven: Boolean(payload.consentGiven),
+                summary: payload.aiSummary,
+              },
+            });
+            await crmData.recordAutomationExecution(bizId, {
+              eventId: event.id,
+              automationType,
+              executionState: autoRes.state,
+              leadId: syncRes.leadId,
+              httpStatus: autoRes.httpStatus,
+              message: autoRes.message,
+            });
+          }
         } catch (d1Err) {
           const errMsg = d1Err instanceof Error ? d1Err.message : String(d1Err);
           console.warn("[ChatAgent] D1 native CRM sync queued for retry:", errMsg);
@@ -1009,6 +1054,21 @@ export default {
       );
     }
 
+    // Embeddable website chat launcher script: GET /embed/:slug.js
+    const embedMatch = url.pathname.match(/^\/embed\/([a-z0-9-]+)\.js$/);
+    if (embedMatch && request.method === "GET") {
+      const slug = embedMatch[1];
+      const origin = url.origin;
+      const widgetJs = `(function(){if(window.__ai10SalesWidgetLoaded)return;window.__ai10SalesWidgetLoaded=true;var s="${slug}",o="${origin}",open=false;var btn=document.createElement("button");btn.setAttribute("aria-label","Open AI Sales Assistant");btn.style.cssText="position:fixed;bottom:20px;right:20px;z-index:2147483000;width:56px;height:56px;border-radius:9999px;border:none;background:linear-gradient(135deg,#0ea5e9,#4f46e5);color:#fff;font-size:24px;cursor:pointer;box-shadow:0 10px 25px rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:center;";btn.innerHTML="💬";var box=document.createElement("div");box.style.cssText="position:fixed;bottom:88px;right:20px;z-index:2147483000;width:min(400px,calc(100vw - 32px));height:min(620px,calc(100vh - 110px));border-radius:18px;overflow:hidden;box-shadow:0 20px 50px rgba(15,23,42,0.45);border:1px solid rgba(148,163,184,0.25);display:none;background:#020617;";var iframe=document.createElement("iframe");iframe.src=o+"/b/"+encodeURIComponent(s)+"?embed=1";iframe.style.cssText="width:100%;height:100%;border:0;";iframe.allow="microphone";box.appendChild(iframe);btn.onclick=function(){open=!open;box.style.display=open?"block":"none";btn.innerHTML=open?"✕":"💬";};document.body.appendChild(box);document.body.appendChild(btn);})();`;
+      return new Response(widgetJs, {
+        headers: {
+          ...corsHeaders,
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+        },
+      });
+    }
+
     // ==========================================
     // NATIVE CRM: Client-Facing Sales Portal API (/api/crm/*)
     // ==========================================
@@ -1245,6 +1305,105 @@ export default {
           return Response.json(res, { headers: corsHeaders });
         }
 
+        // GET /api/admin/businesses/:idOrSlug/native-crm
+        if (subPath === "/native-crm" && request.method === "GET") {
+          const biz = await registry.getBusiness(idOrSlug);
+          if (!biz) return new Response("Not found", { status: 404, headers: corsHeaders });
+          if (!env.DB) return Response.json({ error: "D1 unavailable" }, { status: 503, headers: corsHeaders });
+          const crmData = new CrmDataService(env.DB);
+          const crmAuth = new CrmAuthService(env.DB);
+          const [leadsRes, users, automations] = await Promise.all([
+            crmData.listLeads({ businessId: biz.id, limit: 1 }),
+            crmAuth.listUsers(biz.id),
+            crmData.listAutomationExecutions(biz.id, 10),
+          ]);
+          const contactsRow = await env.DB.prepare("SELECT COUNT(*) as c FROM crm_contacts WHERE business_id = ? AND deleted_at IS NULL").bind(biz.id).first<{ c: number }>();
+          const tasksRow = await env.DB.prepare("SELECT COUNT(*) as open_count, SUM(CASE WHEN due_date IS NOT NULL AND due_date < ? THEN 1 ELSE 0 END) as overdue_count FROM crm_tasks WHERE business_id = ? AND status != 'completed'").bind(new Date().toISOString(), biz.id).first<{ open_count: number; overdue_count: number }>();
+          const deliveryRows = await env.DB.prepare("SELECT processing_status, COUNT(*) as cnt FROM crm_event_delivery WHERE business_id = ? GROUP BY processing_status").bind(biz.id).all<{ processing_status: string; cnt: number }>();
+          const failedRows = await env.DB.prepare("SELECT id, event_type, source_event_id, last_error, attempt_count, last_attempt_at FROM crm_event_delivery WHERE business_id = ? AND processing_status = 'failed' ORDER BY created_at DESC LIMIT 10").bind(biz.id).all<Record<string, unknown>>();
+          const statusMap: Record<string, number> = {};
+          for (const r of deliveryRows.results || []) statusMap[r.processing_status] = Number(r.cnt || 0);
+          return Response.json(
+            {
+              businessId: biz.id,
+              leadsCount: leadsRes.total,
+              contactsCount: Number(contactsRow?.c || 0),
+              openTasksCount: Number(tasksRow?.open_count || 0),
+              overdueTasksCount: Number(tasksRow?.overdue_count || 0),
+              usersCount: users.length,
+              users: users.map((u) => ({ id: u.id, email: u.email, displayName: u.displayName, role: u.role, status: u.status })),
+              eventDelivery: {
+                delivered: statusMap.delivered || 0,
+                failed: statusMap.failed || 0,
+                processing: statusMap.processing || 0,
+              },
+              recentFailedEvents: failedRows.results || [],
+              recentAutomations: automations,
+            },
+            { headers: corsHeaders },
+          );
+        }
+
+        // POST /api/admin/businesses/:idOrSlug/crm-users (Provision CRM user from Control Center)
+        if (subPath === "/crm-users" && request.method === "POST") {
+          const biz = await registry.getBusiness(idOrSlug);
+          if (!biz) return new Response("Not found", { status: 404, headers: corsHeaders });
+          if (!env.DB) return Response.json({ error: "D1 unavailable" }, { status: 503, headers: corsHeaders });
+          const body = (await request.json()) as { email?: string; displayName?: string; password?: string; role?: string };
+          if (!body.email || !body.password || body.password.length < 8) {
+            return Response.json({ error: "Valid email and password (min 8 chars) required" }, { status: 400, headers: corsHeaders });
+          }
+          const allowedRoles = new Set(["business_admin", "sales_manager", "sales_rep"]);
+          const role = allowedRoles.has(body.role || "") ? (body.role as CrmRole) : "business_admin";
+          const crmAuth = new CrmAuthService(env.DB);
+          const crmData = new CrmDataService(env.DB);
+          try {
+            const newUser = await crmAuth.createUser({
+              businessId: biz.id,
+              email: body.email,
+              displayName: body.displayName || body.email.split("@")[0],
+              password: body.password,
+              role,
+            });
+            await crmData.ensurePipelineStages(biz.id);
+            await registry.logAudit({
+              id: crypto.randomUUID(),
+              businessId: biz.id,
+              actor: auth.actor || "admin",
+              action: "crm.user.provision",
+              details: { email: newUser.email, role: newUser.role },
+              createdAt: new Date().toISOString(),
+            });
+            return Response.json({ user: newUser }, { status: 201, headers: corsHeaders });
+          } catch (err) {
+            return Response.json({ error: err instanceof Error ? err.message : "Failed to provision CRM user" }, { status: 400, headers: corsHeaders });
+          }
+        }
+
+        // POST /api/admin/businesses/:idOrSlug/retry-failed-events
+        if (subPath === "/retry-failed-events" && request.method === "POST") {
+          const biz = await registry.getBusiness(idOrSlug);
+          if (!biz) return new Response("Not found", { status: 404, headers: corsHeaders });
+          if (!env.DB) return Response.json({ error: "D1 unavailable" }, { status: 503, headers: corsHeaders });
+          const crmData = new CrmDataService(env.DB);
+          const failed = await env.DB
+            .prepare("SELECT payload_json FROM crm_event_delivery WHERE business_id = ? AND processing_status = 'failed' ORDER BY created_at ASC LIMIT 25")
+            .bind(biz.id)
+            .all<{ payload_json: string }>();
+          let succeeded = 0;
+          let stillFailed = 0;
+          for (const row of failed.results || []) {
+            try {
+              const payload = JSON.parse(row.payload_json) as Parameters<typeof crmData.processLeadEvent>[1];
+              await crmData.processLeadEvent(biz.id, payload);
+              succeeded++;
+            } catch {
+              stillFailed++;
+            }
+          }
+          return Response.json({ retried: (failed.results || []).length, succeeded, failed: stillFailed }, { headers: corsHeaders });
+        }
+
         // GET /api/admin/businesses/:idOrSlug/crm-metrics
         if (subPath === "/crm-metrics" && request.method === "GET") {
           const biz = await registry.getBusiness(idOrSlug);
@@ -1352,6 +1511,29 @@ export default {
             );
           }
         }
+      }
+
+      // GET /api/admin/ai-usage: Live AI inference usage per business
+      if (url.pathname === "/api/admin/ai-usage" && request.method === "GET") {
+        const businesses = await registry.listBusinesses();
+        const usage = await Promise.all(
+          businesses.slice(0, 20).map(async (b) => {
+            try {
+              const coord = await getAgentByName(env.ChatAgent, `crm~${b.id}`);
+              const m = (await coord.crmMetrics()) as { ai?: { calls?: number; errors?: number; tokens?: number } };
+              return {
+                businessId: b.id,
+                name: b.name,
+                slug: b.slug,
+                calls: Number(m?.ai?.calls || 0),
+                errors: Number(m?.ai?.errors || 0),
+              };
+            } catch {
+              return { businessId: b.id, name: b.name, slug: b.slug, calls: 0, errors: 0 };
+            }
+          }),
+        );
+        return Response.json({ usage, model: env.AI_MODEL || "@cf/zai-org/glm-4.7-flash" }, { headers: corsHeaders });
       }
 
       // GET /api/admin/audit-logs
@@ -1543,8 +1725,13 @@ export default {
           }
         }
 
-        const coordinator = await getAgentByName(env.ChatAgent, coordinatorName);
-        const allowed = await coordinator.consumeQuota("session", ip);
+        let allowed = true;
+        try {
+          const coordinator = await getAgentByName(env.ChatAgent, coordinatorName);
+          allowed = await coordinator.consumeQuota("session", ip);
+        } catch (quotaErr) {
+          console.warn("[Session] Coordinator quota check degraded gracefully:", quotaErr instanceof Error ? quotaErr.message : String(quotaErr));
+        }
         if (!allowed) {
           return new Response(
             JSON.stringify({

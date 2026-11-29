@@ -192,6 +192,41 @@ export const adminApi = {
     });
   },
 
+  getNativeCrmSummary(idOrSlug: string): Promise<{
+    businessId: string;
+    leadsCount: number;
+    contactsCount: number;
+    openTasksCount: number;
+    overdueTasksCount: number;
+    usersCount: number;
+    users: { id: string; email: string; displayName: string; role: string; status: string }[];
+    eventDelivery: { delivered: number; failed: number; processing: number };
+    recentFailedEvents: { id: string; event_type: string; source_event_id: string; last_error: string; attempt_count: number }[];
+    recentAutomations: Record<string, unknown>[];
+  }> {
+    return adminFetch(`/api/admin/businesses/${idOrSlug}/native-crm`);
+  },
+
+  provisionCrmUser(
+    idOrSlug: string,
+    input: { email: string; displayName?: string; password: string; role: string },
+  ): Promise<{ user: { id: string; email: string; role: string } }> {
+    return adminFetch(`/api/admin/businesses/${idOrSlug}/crm-users`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  retryFailedEvents(idOrSlug: string): Promise<{ retried: number; succeeded: number; failed: number }> {
+    return adminFetch(`/api/admin/businesses/${idOrSlug}/retry-failed-events`, {
+      method: "POST",
+    });
+  },
+
+  getAiUsage(): Promise<{ usage: { businessId: string; name: string; slug: string; calls: number; errors: number }[]; model: string }> {
+    return adminFetch("/api/admin/ai-usage");
+  },
+
   getAuditLogs(businessId?: string, limit = 50): Promise<AuditLogRecord[]> {
     const params = new URLSearchParams();
     if (businessId) params.set("businessId", businessId);

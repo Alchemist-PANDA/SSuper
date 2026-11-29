@@ -128,7 +128,7 @@ export function OverviewTab({
             <span className="text-3xl font-extrabold text-white">
               {loading ? "..." : totalLeadsDelivered}
             </span>
-            <span className="text-xs text-emerald-400 font-medium">delivered to Sheets</span>
+            <span className="text-xs text-emerald-400 font-medium">Native D1 &amp; CRM sync</span>
           </div>
           <div className="mt-2 text-xs text-slate-400">
             {totalPendingEvents} pending • {totalBlockedEvents} blocked

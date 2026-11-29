@@ -1,3 +1,5 @@
+import { useState, useEffect } from "react";
+import { adminApi } from "./api";
 import type { BusinessSummary } from "../types/tenant";
 import { Lightning, ShieldCheck, Cpu } from "@phosphor-icons/react";
 
@@ -6,6 +8,20 @@ interface AiManagementTabProps {
 }
 
 export function AiManagementTab({ businesses }: AiManagementTabProps) {
+  const [usageMap, setUsageMap] = useState<Record<string, { calls: number; errors: number }>>({});
+
+  useEffect(() => {
+    adminApi
+      .getAiUsage()
+      .then((res) => {
+        const next: Record<string, { calls: number; errors: number }> = {};
+        for (const u of res.usage || []) {
+          next[u.businessId] = { calls: u.calls, errors: u.errors };
+        }
+        setUsageMap(next);
+      })
+      .catch(() => {});
+  }, [businesses.length]);
   return (
     <div className="space-y-6">
       <div>
@@ -57,22 +73,28 @@ export function AiManagementTab({ businesses }: AiManagementTabProps) {
                 <th className="px-4 py-3">Business</th>
                 <th className="px-4 py-3">Assigned Model</th>
                 <th className="px-4 py-3">Concurrency Limit</th>
-                <th className="px-4 py-3">Daily Call Quota</th>
+                <th className="px-4 py-3">Live Calls / Errors</th>
                 <th className="px-4 py-3">Fallback Engine</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
-              {businesses.map((b) => (
-                <tr key={b.id} className="hover:bg-slate-900/40">
-                  <td className="px-4 py-3 font-semibold text-white">{b.name}</td>
-                  <td className="px-4 py-3 font-mono text-slate-300">@cf/zai-org/glm-4.7-flash</td>
-                  <td className="px-4 py-3 font-mono text-amber-400">5 concurrent</td>
-                  <td className="px-4 py-3 font-mono text-slate-300">1,000 / day</td>
-                  <td className="px-4 py-3 text-emerald-400 flex items-center gap-1">
-                    <ShieldCheck size={14} /> Consultative Engine Active
-                  </td>
-                </tr>
-              ))}
+              {businesses.map((b) => {
+                const stats = usageMap[b.id] || { calls: 0, errors: 0 };
+                return (
+                  <tr key={b.id} className="hover:bg-slate-900/40">
+                    <td className="px-4 py-3 font-semibold text-white">{b.name}</td>
+                    <td className="px-4 py-3 font-mono text-slate-300">@cf/zai-org/glm-4.7-flash</td>
+                    <td className="px-4 py-3 font-mono text-amber-400">5 concurrent</td>
+                    <td className="px-4 py-3 font-mono text-slate-300">
+                      <span className="text-cyan-400">{stats.calls}</span> calls /{" "}
+                      <span className={stats.errors > 0 ? "text-rose-400" : "text-slate-400"}>{stats.errors}</span> err
+                    </td>
+                    <td className="px-4 py-3 text-emerald-400 flex items-center gap-1">
+                      <ShieldCheck size={14} /> Consultative Engine Active
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

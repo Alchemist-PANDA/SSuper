@@ -8,6 +8,14 @@
 
 import type { LeadState, CRMLeadRecord, WebhookEventPayload } from "./types/sales";
 
+export type AutomationExecutionState =
+  | "requested"
+  | "queued"
+  | "processing"
+  | "executed"
+  | "failed"
+  | "cancelled";
+
 export const GOOGLE_SHEETS_CONFIG = {
   spreadsheetId: "",
   spreadsheetUrl: "",
@@ -102,6 +110,10 @@ export class SalesAutomationService {
   constructor(webhookUrl?: string, signingSecret?: string) {
     this.webhookUrl = webhookUrl;
     this.signingSecret = signingSecret;
+  }
+
+  public hasWebhook(): boolean {
+    return Boolean(this.webhookUrl);
   }
 
   /**
@@ -211,7 +223,7 @@ export class SalesAutomationService {
       "X-Event-Type": eventType,
       "X-Event-Timestamp": payload.timestamp,
       "X-Campaign-Source": lead.campaignSource || "direct",
-      "User-Agent": "Xanders-RealEstateAssistant/1.0",
+      "User-Agent": "AI-10-Sales-Automation/2.0",
     };
 
     if (hmacSig) {
@@ -258,12 +270,96 @@ export class SalesAutomationService {
   }
 
   /**
+   * Dispatches a tenant-scoped, authenticated automation webhook with explicit execution states.
+   * Never claims 'executed' unless the remote webhook returns HTTP 2xx.
+   */
+  public async dispatchTenantAutomation(params: {
+    businessId: string;
+    eventId: string;
+    automationType: string;
+    payload: Record<string, unknown>;
+  }): Promise<{ state: AutomationExecutionState; eventId: string; httpStatus?: number; message: string }> {
+    if (!this.webhookUrl) {
+      return {
+        state: "cancelled",
+        eventId: params.eventId,
+        message: "No webhook URL configured for this business; external automation skipped.",
+      };
+    }
+    const bodyStr = JSON.stringify({
+      eventId: params.eventId,
+      businessId: params.businessId,
+      automationType: params.automationType,
+      timestamp: new Date().toISOString(),
+      data: params.payload,
+    });
+    const hmacSig = await computeWebhookHmac(bodyStr, this.signingSecret);
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "X-Business-Id": params.businessId,
+      "X-Idempotency-Key": params.eventId,
+      "X-Event-Id": params.eventId,
+      "X-Automation-Type": params.automationType,
+      "User-Agent": "AI-10-Sales-Automation/2.0",
+    };
+    if (hmacSig) headers["X-Signature-SHA256"] = hmacSig;
+
+    let lastStatus: number | undefined;
+    let lastErr = "";
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetch(this.webhookUrl, {
+          method: "POST",
+          headers,
+          body: bodyStr,
+          signal: AbortSignal.timeout(5000),
+        });
+        lastStatus = res.status;
+        if (res.ok) {
+          return {
+            state: "executed",
+            eventId: params.eventId,
+            httpStatus: res.status,
+            message: `Webhook delivered (HTTP ${res.status}).`,
+          };
+        }
+        lastErr = `Webhook responded with HTTP ${res.status}`;
+        if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+          return {
+            state: "failed",
+            eventId: params.eventId,
+            httpStatus: res.status,
+            message: `Webhook rejected payload (HTTP ${res.status}).`,
+          };
+        }
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : "Network error";
+        if (attempt === 2) {
+          return {
+            state: "failed",
+            eventId: params.eventId,
+            httpStatus: lastStatus,
+            message: lastErr,
+          };
+        }
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return {
+      state: "failed",
+      eventId: params.eventId,
+      httpStatus: lastStatus,
+      message: lastErr || "Webhook delivery exhausted retries.",
+    };
+  }
+
+  /**
    * Generates the canonical Activepieces flow JSON definition for 1-click import.
    * Matches the configured Google Sheet schema:
    */
   public static getActivepiecesWorkflowTemplate() {
     return {
-      name: "Xanders - Google Sheets 24-Column CRM Sync",
+      name: "AI-10-Sales - Multi-Tenant CRM & Hot Lead Alerts",
       description: "Automated real-time lead sync, event deduplication, and high-intent alerts",
       trigger: {
         name: "webhook_trigger",

@@ -526,7 +526,9 @@ export class CrmDataService {
     aiSummary?: string;
     conversationSessionId?: string;
     source?: string;
-  }): Promise<{ leadId: string; contactId: string | null; created: boolean }> {
+    bookingIntent?: boolean;
+    humanHandoverRequested?: boolean;
+  }): Promise<{ leadId: string; contactId: string | null; created: boolean; assignedTo?: string | null; autoTaskCreated?: boolean }> {
     // Idempotency check
     const existingDelivery = await this.db
       .prepare("SELECT id FROM crm_event_delivery WHERE business_id = ? AND source_event_id = ? AND processing_status = 'delivered'")
@@ -574,6 +576,25 @@ export class CrmDataService {
         contactId = contact.id;
       }
 
+      // Determine priority & automatic assignee if unassigned
+      const score = event.qualificationScore || 0;
+      const computedPriority =
+        event.humanHandoverRequested && score >= 75
+          ? "urgent"
+          : event.humanHandoverRequested || score >= 75 || event.bookingIntent
+            ? "high"
+            : score >= 45
+              ? "medium"
+              : "low";
+
+      const existingBeforeUpsert = await this.db
+        .prepare("SELECT id, assigned_to FROM crm_leads WHERE business_id = ? AND durable_lead_id = ? AND deleted_at IS NULL")
+        .bind(businessId, event.sourceLeadId)
+        .first<{ id: string; assigned_to: string | null }>();
+
+      const assignedTo =
+        existingBeforeUpsert?.assigned_to || (await this.pickRoundRobinAssignee(businessId)) || undefined;
+
       // Upsert lead (idempotent via durableLeadId)
       const lead = await this.createLead(businessId, {
         contactId: contactId || undefined,
@@ -582,7 +603,9 @@ export class CrmDataService {
         source: event.source || "ai_chat",
         qualificationScore: event.qualificationScore,
         qualificationStatus: event.qualificationStatus,
-        pipelineStage: event.pipelineStage || "new",
+        pipelineStage: event.pipelineStage || "New",
+        assignedTo,
+        priority: computedPriority,
         aiSummary: event.aiSummary,
       });
 
@@ -595,13 +618,42 @@ export class CrmDataService {
         description: event.aiSummary || "",
       });
 
+      // Auto-create follow-up task for qualified leads, handovers, or appointment requests (idempotent)
+      let autoTaskCreated = false;
+      const needsFollowUp =
+        event.consentGiven !== false &&
+        (event.humanHandoverRequested || event.bookingIntent || score >= 60);
+      if (needsFollowUp) {
+        const taskTitle = event.humanHandoverRequested
+          ? "Urgent: Human handover requested by prospect"
+          : event.bookingIntent
+            ? "Follow up on appointment / demonstration request"
+            : "Follow up with qualified AI sales lead";
+        const existingTask = await this.db
+          .prepare("SELECT id FROM crm_tasks WHERE business_id = ? AND lead_id = ? AND title = ? AND status != 'completed'")
+          .bind(businessId, lead.id, taskTitle)
+          .first<{ id: string }>();
+        if (!existingTask) {
+          const hoursUntilDue = event.humanHandoverRequested ? 2 : event.bookingIntent ? 4 : 24;
+          await this.createTask(businessId, {
+            leadId: lead.id,
+            assignedTo: assignedTo || undefined,
+            title: taskTitle,
+            description: event.aiSummary || "Automatically generated from AI sales qualification.",
+            dueDate: new Date(Date.now() + hoursUntilDue * 3600 * 1000).toISOString(),
+            priority: computedPriority,
+          });
+          autoTaskCreated = true;
+        }
+      }
+
       // Mark delivery as successful
       await this.db
         .prepare("UPDATE crm_event_delivery SET processing_status = 'delivered', acknowledged_at = datetime('now') WHERE business_id = ? AND source_event_id = ?")
         .bind(businessId, event.sourceEventId)
         .run();
 
-      return { leadId: lead.id, contactId, created: true };
+      return { leadId: lead.id, contactId, created: !existingBeforeUpsert, assignedTo: assignedTo || null, autoTaskCreated };
     } catch (error) {
       await this.db
         .prepare("UPDATE crm_event_delivery SET processing_status = 'failed', last_error = ?, last_attempt_at = datetime('now') WHERE business_id = ? AND source_event_id = ?")
@@ -609,6 +661,99 @@ export class CrmDataService {
         .run();
       throw error;
     }
+  }
+
+  // ---- Automation Rules, Assignment & Missed Follow-Up Detection ----
+
+  async pickRoundRobinAssignee(businessId: string): Promise<string | null> {
+    try {
+      const { results } = await this.db
+        .prepare(`SELECT m.user_id, COUNT(l.id) as lead_count
+          FROM crm_memberships m
+          LEFT JOIN crm_leads l ON l.assigned_to = m.user_id AND l.business_id = m.business_id AND l.deleted_at IS NULL
+          WHERE m.business_id = ? AND m.status = 'active' AND m.role IN ('sales_rep', 'sales_manager', 'business_admin')
+          GROUP BY m.user_id
+          ORDER BY CASE WHEN m.role = 'sales_rep' THEN 0 WHEN m.role = 'sales_manager' THEN 1 ELSE 2 END, lead_count ASC, m.created_at ASC
+          LIMIT 1`)
+        .bind(businessId)
+        .all<{ user_id: string }>();
+      return results?.[0]?.user_id || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async recordAutomationExecution(
+    businessId: string,
+    input: {
+      eventId: string;
+      automationType: string;
+      executionState: "requested" | "queued" | "processing" | "executed" | "failed" | "cancelled";
+      leadId?: string;
+      httpStatus?: number;
+      message: string;
+    },
+  ): Promise<void> {
+    await this.logCrmAudit(
+      businessId,
+      "system",
+      `automation.${input.automationType}`,
+      "automation",
+      input.eventId,
+      {
+        executionState: input.executionState,
+        automationType: input.automationType,
+        leadId: input.leadId || null,
+        httpStatus: input.httpStatus || null,
+        message: input.message,
+        recordedAt: new Date().toISOString(),
+      },
+    );
+  }
+
+  async listAutomationExecutions(businessId: string, limit = 50): Promise<Record<string, unknown>[]> {
+    const { results } = await this.db
+      .prepare("SELECT id, action, entity_id, details_json, created_at FROM crm_audit_logs WHERE business_id = ? AND entity_type = 'automation' ORDER BY created_at DESC LIMIT ?")
+      .bind(businessId, limit)
+      .all<{ id: string; action: string; entity_id: string; details_json: string; created_at: string }>();
+    return (results || []).map((r) => {
+      let details: Record<string, unknown> = {};
+      try { details = JSON.parse(r.details_json || "{}"); } catch { details = {}; }
+      return {
+        id: r.id,
+        eventId: r.entity_id,
+        action: r.action,
+        createdAt: r.created_at,
+        ...details,
+      };
+    });
+  }
+
+  async detectMissedFollowUps(businessId: string): Promise<{ overdueTasks: CrmTask[]; escalatedCount: number }> {
+    const nowIso = new Date().toISOString();
+    const { results } = await this.db
+      .prepare("SELECT * FROM crm_tasks WHERE business_id = ? AND status != 'completed' AND due_date IS NOT NULL AND due_date < ? ORDER BY due_date ASC LIMIT 50")
+      .bind(businessId, nowIso)
+      .all<Record<string, unknown>>();
+    const overdueTasks = (results || []).map((r) => this.mapTask(r));
+    let escalatedCount = 0;
+
+    for (const task of overdueTasks) {
+      if (task.priority !== "urgent") {
+        await this.db
+          .prepare("UPDATE crm_tasks SET priority = 'urgent', updated_at = datetime('now') WHERE id = ? AND business_id = ?")
+          .bind(task.id, businessId)
+          .run();
+        await this.createActivity(businessId, {
+          leadId: task.leadId || undefined,
+          activityType: "system",
+          title: "Missed follow-up detected & escalated",
+          description: `Task "${task.title}" passed due date (${task.dueDate}) and was escalated to urgent priority.`,
+        });
+        escalatedCount++;
+      }
+    }
+    return { overdueTasks, escalatedCount };
   }
 
   // ---- Helpers ----
