@@ -100,6 +100,42 @@ test("Security: Login rate limiting enforces 429 after 5 failed attempts", async
   const blockedRes = await handleCrmRoutes({ db, request: blockedReq, url: new URL(blockedReq.url), corsHeaders: {}, adminToken: "adm_secret" });
   assert.equal(blockedRes.status, 429);
   assert.equal(blockedRes.headers.get("Retry-After"), "900");
+
+  // Multi-isolate simulation: pre-seed 5 D1 rate-limit records for an email not in memory
+  const { sha256 } = await import("../src/crm/auth.ts");
+  const isoEmailKey = `email:${await sha256("other-isolate@alpha.test")}`;
+  const nowIso = new Date().toISOString();
+  for (let i = 0; i < 5; i++) {
+    await db
+      .prepare("INSERT INTO crm_audit_logs (id, business_id, user_id, action, entity_type, entity_id, details_json, created_at) VALUES (?, 'auth_rate_limit', 'anonymous', 'auth.failed', 'rate_limit', ?, '{}', ?)")
+      .bind(`rl_iso_${i}`, isoEmailKey, nowIso)
+      .run();
+  }
+  const isoReq = new Request("https://crm.test/api/crm/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.55" },
+    body: JSON.stringify({ email: "other-isolate@alpha.test", password: "AnyPassword123!" }),
+  });
+  const isoRes = await handleCrmRoutes({ db, request: isoReq, url: new URL(isoReq.url), corsHeaders: {}, adminToken: "adm_secret" });
+  assert.equal(isoRes.status, 429, "Fresh isolate with empty memory must still enforce D1 rate limit");
+
+  // Concurrent login burst
+  const burstResults = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      handleCrmRoutes({
+        db,
+        request: new Request("https://crm.test/api/crm/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.99" },
+          body: JSON.stringify({ email: "burst@alpha.test", password: "Wrong!" }),
+        }),
+        url: new URL("https://crm.test/api/crm/login"),
+        corsHeaders: {},
+        adminToken: "adm_secret",
+      }),
+    ),
+  );
+  assert.ok(burstResults.some((r) => r.status === 429), "Concurrent burst must trigger 429 rate limiting");
 });
 
 test("Security: Direct object-ID cross-tenant access and privilege escalation rejected", async () => {
@@ -143,9 +179,13 @@ test("Security: Direct object-ID cross-tenant access and privilege escalation re
   const cookie = loginRes.headers.get("Set-Cookie").split(";")[0];
   const alphaHeaders = { Cookie: cookie, "X-CRM-CSRF": csrfToken, "Content-Type": "application/json" };
 
-  // 1. Cross-tenant PUT / DELETE / sub-routes on Beta's leadId -> 404
+  const alphaLead = await data.createLead("biz_alpha", { aiSummary: "Alpha Deal" });
+
+  // 1. Cross-tenant GET / PUT / DELETE / sub-routes on Beta's leadId -> 404
   for (const [method, path, body] of [
+    ["GET", `/api/crm/leads/${betaLead.id}`, undefined],
     ["PUT", `/api/crm/leads/${betaLead.id}`, { pipelineStage: "Won" }],
+    ["PUT", `/api/crm/leads/${alphaLead.id}`, { contactId: betaContact.id }],
     ["DELETE", `/api/crm/leads/${betaLead.id}`, undefined],
     ["GET", `/api/crm/leads/${betaLead.id}/activities`, undefined],
     ["POST", `/api/crm/leads/${betaLead.id}/activities`, { activityType: "note", title: "Inject" }],
@@ -341,4 +381,43 @@ test("Reliability: Duplicate events, concurrent processing, D1 failure injection
   // 5. Cross-tenant check: biz_beta still has 0 leads
   const betaLeads = await data.listLeads({ businessId: "biz_beta" });
   assert.equal(betaLeads.total, 0);
+
+  // 6. DO-to-D1 outbox persistence & restart recovery simulation
+  const doSqlite = new DatabaseSync(":memory:");
+  doSqlite.exec(`
+    CREATE TABLE IF NOT EXISTS d1_sync_outbox (
+      event_id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      created_at TEXT NOT NULL
+    );
+  `);
+  const queuedPayload = {
+    sourceEventId: "evt_do_outbox_001",
+    sourceLeadId: "ld_do_outbox_001",
+    eventType: "lead_created",
+    contactName: "Outbox Recovered",
+    contactEmail: "outbox@example.com",
+    consentGiven: true,
+    qualificationScore: 88,
+    qualificationStatus: "strong",
+    pipelineStage: "Qualified",
+  };
+  doSqlite
+    .prepare("INSERT INTO d1_sync_outbox (event_id, business_id, payload_json, attempts, last_error, created_at) VALUES (?, ?, ?, 1, ?, ?)")
+    .run(queuedPayload.sourceEventId, "biz_alpha", JSON.stringify(queuedPayload), "D1_UNAVAILABLE", new Date().toISOString());
+
+  // Simulate DO restart alarm draining d1_sync_outbox
+  const pendingRows = doSqlite.prepare("SELECT event_id, business_id, payload_json FROM d1_sync_outbox ORDER BY created_at LIMIT 25").all();
+  assert.equal(pendingRows.length, 1);
+  for (const row of pendingRows) {
+    const p = JSON.parse(row.payload_json);
+    await data.processLeadEvent(row.business_id, p);
+    doSqlite.prepare("DELETE FROM d1_sync_outbox WHERE event_id = ?").run(row.event_id);
+  }
+  assert.equal(doSqlite.prepare("SELECT COUNT(*) as c FROM d1_sync_outbox").get().c, 0);
+  const alphaLeadsAfterOutbox = await data.listLeads({ businessId: "biz_alpha", search: "outbox@example.com" });
+  assert.equal(alphaLeadsAfterOutbox.total, 1);
 });

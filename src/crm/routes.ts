@@ -283,6 +283,10 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       const existing = await data.getLead(user.businessId, leadId);
       if (!existing) return error("Lead not found", 404);
       const body = await request.json() as Record<string, unknown>;
+      if (typeof body.contactId === "string" && body.contactId) {
+        const contact = await data.getContact(user.businessId, body.contactId);
+        if (!contact) return error("Contact not found", 404);
+      }
       const lead = await data.updateLead(user.businessId, leadId, body);
       await data.logCrmAudit(user.businessId, user.id, "lead.update", "lead", leadId, { changes: Object.keys(body) });
       return json(lead);

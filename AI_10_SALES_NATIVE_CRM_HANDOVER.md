@@ -5,7 +5,7 @@
 **Repository:** `c:/Users/CGS_Computer/Downloads/Aisales-10-Business`  
 **Staging Worker:** `ai-super-sales-agent-x-staging`  
 **Staging URL:** `https://ai-super-sales-agent-x-staging.city-science-academy-digital-campus.workers.dev`  
-**Staging Version ID:** `b81a990d-77a0-4fd0-9dc3-69e0731bcb99`  
+**Staging Version ID:** `35b9c370-9c90-4bb2-adf5-abba943000f6`  
 **Staging D1 Database:** `ai-sales-registry-staging` (`a3cc7e89-6d6e-493d-9413-efccd958a1ab`)  
 **Production D1 Database (Prepared):** `ai-sales-registry-production` (`b4dd012f-a180-4d1e-a294-7ec2b97cf6d8`)  
 **Migration Checksum (`0003_native_crm_schema.sql` SHA-256):** `3152c727d4b7bc7e8c6e38610509addeab99dfa1ea6133ae31e1f5688a2253db`  
@@ -187,7 +187,7 @@ npm run build
 
 ### Step 3: Deploy to Production Cloudflare Worker
 ```bash
-npx wrangler deploy --env production
+npx wrangler deploy --config wrangler.jsonc --env production
 ```
 
 ### Step 4: Verify Production Health (Smoke-Test Script)
@@ -204,8 +204,8 @@ curl -I https://ai-super-sales-agent-x-production.city-science-academy-digital-c
 
 ### Step 5: Rollback Procedure (If Required)
 If any anomaly is detected post-deployment:
-1. Roll back the Worker to the prior stable production version:
+1. Roll back the Worker to the current live production version:
    ```bash
-   npx wrangler rollback e04c6048-2f30-4f1d-ba51-41e5428aff72 --env production
+   npx wrangler rollback b8b27a29-01a8-4de0-af15-a6ffa2ffa58d --config wrangler.jsonc --env production
    ```
 2. The D1 migration is strictly additive (`CREATE TABLE IF NOT EXISTS`), meaning previous Worker versions continue to operate normally without database schema conflicts. Existing `businesses`, `business_configs`, `audit_logs`, and active AI conversations are unaffected.

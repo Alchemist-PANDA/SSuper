@@ -285,7 +285,7 @@ export class CrmDataService {
   async getLead(businessId: string, leadId: string): Promise<CrmLead | null> {
     const r = await this.db
       .prepare(`SELECT l.*, c.full_name as contact_name, c.email as contact_email, c.phone as contact_phone
-        FROM crm_leads l LEFT JOIN crm_contacts c ON l.contact_id = c.id
+        FROM crm_leads l LEFT JOIN crm_contacts c ON l.contact_id = c.id AND c.business_id = l.business_id
         WHERE l.id = ? AND l.business_id = ? AND l.deleted_at IS NULL`)
       .bind(leadId, businessId)
       .first<Record<string, unknown>>();
@@ -312,13 +312,13 @@ export class CrmDataService {
     const offset = Math.max(0, query.offset || 0);
 
     const countResult = await this.db
-      .prepare(`SELECT COUNT(*) as total FROM crm_leads l LEFT JOIN crm_contacts c ON l.contact_id = c.id WHERE ${where.join(" AND ")}`)
+      .prepare(`SELECT COUNT(*) as total FROM crm_leads l LEFT JOIN crm_contacts c ON l.contact_id = c.id AND c.business_id = l.business_id WHERE ${where.join(" AND ")}`)
       .bind(...params)
       .first<{ total: number }>();
 
     const { results } = await this.db
       .prepare(`SELECT l.*, c.full_name as contact_name, c.email as contact_email, c.phone as contact_phone
-        FROM crm_leads l LEFT JOIN crm_contacts c ON l.contact_id = c.id
+        FROM crm_leads l LEFT JOIN crm_contacts c ON l.contact_id = c.id AND c.business_id = l.business_id
         WHERE ${where.join(" AND ")} ORDER BY ${sortCol} ${sortDir} LIMIT ? OFFSET ?`)
       .bind(...params, limit, offset)
       .all<Record<string, unknown>>();
