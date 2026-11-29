@@ -60,6 +60,26 @@ async function adminFetch<T>(path: string, options: RequestInit = {}): Promise<T
 }
 
 export const adminApi = {
+  async loginWithEmail(email: string, password: string): Promise<{ success: boolean; actor: string; role: string; user?: Record<string, unknown> }> {
+    const res = await fetch("/api/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ email: email.trim(), password }),
+    });
+    if (!res.ok) {
+      let errorMsg = "Invalid email or password";
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) errorMsg = errJson.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errorMsg);
+    }
+    return res.json();
+  },
+
   async login(token: string): Promise<{ success: boolean; actor: string }> {
     setMemoryToken(token);
     const res = await fetch("/api/admin/login", {
@@ -94,7 +114,7 @@ export const adminApi = {
     }
   },
 
-  async checkAuth(): Promise<{ authenticated: boolean; actor: string }> {
+  async checkAuth(): Promise<{ authenticated: boolean; actor: string; role?: string; userId?: string }> {
     try {
       const res = await fetch("/api/admin/auth-check", {
         method: "GET",
@@ -258,6 +278,30 @@ export const adminApi = {
   deleteDraft(draftId: string): Promise<{ success: boolean }> {
     return adminFetch<{ success: boolean }>(`/api/admin/drafts/${draftId}`, {
       method: "DELETE",
+    });
+  },
+
+  setupOwner(input: { email: string; password: string; displayName?: string }): Promise<{ success: boolean; user: Record<string, unknown> }> {
+    return adminFetch("/api/admin/setup-owner", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  changePassword(oldPassword: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+    return adminFetch("/api/admin/change-password", {
+      method: "POST",
+      body: JSON.stringify({ oldPassword, newPassword }),
+    });
+  },
+
+  createInvitation(
+    idOrSlug: string,
+    input: { email: string; displayName?: string; role?: string; expiresInHours?: number },
+  ): Promise<{ invitationId: string; inviteToken: string; expiresAt: string; inviteUrl: string }> {
+    return adminFetch(`/api/admin/businesses/${idOrSlug}/invitations`, {
+      method: "POST",
+      body: JSON.stringify(input),
     });
   },
 };

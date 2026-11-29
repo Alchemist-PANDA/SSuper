@@ -11,10 +11,19 @@ export interface CrmUser {
   createdAt: string;
 }
 
+export interface BusinessItem {
+  id: string;
+  name: string;
+  slug: string;
+}
+
 interface CrmContextType {
   user: CrmUser | null;
   csrfToken: string;
   loading: boolean;
+  businesses: BusinessItem[];
+  activeBusinessId: string;
+  setActiveBusinessId: (id: string) => void;
   login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   apiFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -26,6 +35,8 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<CrmUser | null>(null);
   const [csrfToken, setCsrfToken] = useState<string>("");
   const [loading, setLoading] = useState(true);
+  const [businesses, setBusinesses] = useState<BusinessItem[]>([]);
+  const [activeBusinessId, setActiveBusinessId] = useState<string>("");
 
   const apiFetch = useCallback(
     async (url: string, options: RequestInit = {}): Promise<Response> => {
@@ -35,6 +46,10 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
       }
       if (csrfToken && options.method && !["GET", "HEAD", "OPTIONS"].includes(options.method.toUpperCase())) {
         headers.set("X-CRM-CSRF", csrfToken);
+      }
+      // If user is platform_owner and has activeBusinessId selected, pass it
+      if (user?.role === "platform_owner" && activeBusinessId) {
+        headers.set("X-Business-Id", activeBusinessId);
       }
       const response = await fetch(url, {
         ...options,
@@ -47,16 +62,22 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
       }
       return response;
     },
-    [csrfToken],
+    [csrfToken, user?.role, activeBusinessId],
   );
 
   const checkAuth = useCallback(async () => {
     try {
       const res = await fetch("/api/crm/me", { credentials: "include" });
       if (res.ok) {
-        const data = (await res.json()) as { user: CrmUser; csrfToken: string };
+        const data = (await res.json()) as { user: CrmUser; csrfToken: string; businesses?: BusinessItem[] };
         setUser(data.user);
         setCsrfToken(data.csrfToken);
+        if (data.businesses && data.businesses.length > 0) {
+          setBusinesses(data.businesses);
+          setActiveBusinessId((prev) => prev || data.businesses![0].id);
+        } else if (data.user.businessId) {
+          setActiveBusinessId(data.user.businessId);
+        }
       } else {
         setUser(null);
         setCsrfToken("");
@@ -108,7 +129,19 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <CrmContext.Provider value={{ user, csrfToken, loading, login, logout, apiFetch }}>
+    <CrmContext.Provider
+      value={{
+        user,
+        csrfToken,
+        loading,
+        businesses,
+        activeBusinessId,
+        setActiveBusinessId,
+        login,
+        logout,
+        apiFetch,
+      }}
+    >
       {children}
     </CrmContext.Provider>
   );

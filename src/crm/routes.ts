@@ -5,7 +5,7 @@
  * a business_id from the frontend without session verification.
  */
 
-import { CrmAuthService, hasPermission, sha256, type CrmRole, type CrmUser, type CrmSession } from "./auth";
+import { CrmAuthService, hasPermission, sha256, verifyPassword, type CrmRole, type CrmUser, type CrmSession } from "./auth";
 import { CrmDataService } from "./data";
 import { CRM_MIGRATION_SQL, parseMigrationStatements } from "./schema";
 import type { D1Like } from "../tenant_registry";
@@ -206,6 +206,86 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     }
   }
 
+  // POST /api/crm/accept-invite — Accept invitation and set initial password
+  if (url.pathname === "/api/crm/accept-invite" && request.method === "POST") {
+    try {
+      const body = (await request.json()) as { token?: string; password?: string; displayName?: string };
+      if (!body.token || !body.password) return error("Invitation token and password required", 400);
+      if (body.password.length < 8) return error("Password must be at least 8 characters", 400);
+
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      const ipKey = `accept_invite_ip:${await sha256(ip)}`;
+      if (await isRateLimited(db, ipKey, 10)) {
+        return json({ error: "Too many attempts. Please try again later." }, 429);
+      }
+
+      const newUser = await auth.acceptInvitation(body.token, body.password, body.displayName);
+      await data.ensurePipelineStages(newUser.businessId);
+      await data.logCrmAudit(newUser.businessId, newUser.id, "invitation.accept", "user", newUser.id, {
+        email: newUser.email,
+        role: newUser.role,
+      });
+
+      return json({ success: true, message: "Account created successfully. Please log in.", user: newUser }, 201);
+    } catch (e) {
+      return error(e instanceof Error ? e.message : "Invitation acceptance failed", 400);
+    }
+  }
+
+  // POST /api/crm/forgot-password — Request password recovery
+  if (url.pathname === "/api/crm/forgot-password" && request.method === "POST") {
+    try {
+      const body = (await request.json()) as { email?: string };
+      if (!body.email) return error("Email required", 400);
+
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      const ipKey = `pw_reset_ip:${await sha256(ip)}`;
+      if (await isRateLimited(db, ipKey, 5)) {
+        return json({ error: "Too many reset attempts. Please try again later." }, 429);
+      }
+
+      const result = await auth.createPasswordReset(body.email);
+      // For privacy/enumeration defense, always return success even if user not found
+      if (!result) {
+        return json({
+          success: true,
+          message: "If an active account exists with this email, password recovery instructions have been initiated.",
+        });
+      }
+
+      return json({
+        success: true,
+        message: "Password recovery token generated.",
+        resetToken: result.resetToken,
+        expiresAt: result.expiresAt,
+      });
+    } catch {
+      return error("Password recovery request failed", 500);
+    }
+  }
+
+  // POST /api/crm/reset-password — Complete password reset with token
+  if (url.pathname === "/api/crm/reset-password" && request.method === "POST") {
+    try {
+      const body = (await request.json()) as { token?: string; newPassword?: string };
+      if (!body.token || !body.newPassword) return error("Reset token and new password required", 400);
+      if (body.newPassword.length < 8) return error("Password must be at least 8 characters", 400);
+
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      const ipKey = `pw_reset_exec_ip:${await sha256(ip)}`;
+      if (await isRateLimited(db, ipKey, 5)) {
+        return json({ error: "Too many attempts. Please try again later." }, 429);
+      }
+
+      const ok = await auth.resetPassword(body.token, body.newPassword);
+      if (!ok) return error("Invalid or expired password reset token", 400);
+
+      return json({ success: true, message: "Password updated successfully. Please sign in with your new password." });
+    } catch (e) {
+      return error(e instanceof Error ? e.message : "Password reset failed", 400);
+    }
+  }
+
   // ---- Authenticated Routes ----
 
   const token = extractCrmToken(request);
@@ -216,6 +296,27 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
 
   const { user, session } = sessionResult;
 
+  // Strict cross-tenant isolation enforcement:
+  // Non-platform users cannot access data of another business
+  if (user.role !== "platform_owner") {
+    const requestedBiz = url.searchParams.get("business_id") || request.headers.get("X-Business-Id");
+    if (requestedBiz && requestedBiz !== user.businessId) {
+      return error("Forbidden: Cross-tenant access denied", 403);
+    }
+  }
+
+  // Resolve target business for operations (platform_owner can specify business_id)
+  const getTargetBiz = (body?: Record<string, unknown>): string => {
+    if (user.role === "platform_owner") {
+      const q = url.searchParams.get("business_id");
+      if (q) return q;
+      const h = request.headers.get("X-Business-Id");
+      if (h) return h;
+      if (body && typeof body.businessId === "string" && body.businessId) return body.businessId;
+    }
+    return user.businessId;
+  };
+
   // CSRF check for mutations
   if (!verifyCrmCsrf(request, session)) {
     return error("CSRF validation failed", 403);
@@ -225,7 +326,40 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
 
   // GET /api/crm/me
   if (url.pathname === "/api/crm/me" && request.method === "GET") {
-    return json({ user, csrfToken: session.csrfToken });
+    let businesses: { id: string; slug: string; name: string }[] | undefined = undefined;
+    if (user.role === "platform_owner") {
+      try {
+        const { results } = await db.prepare("SELECT id, slug, name FROM businesses ORDER BY name ASC").all<{ id: string; slug: string; name: string }>();
+        businesses = results || [];
+      } catch {
+        businesses = [];
+      }
+    }
+    return json({ user, csrfToken: session.csrfToken, businesses });
+  }
+
+  // POST /api/crm/change-password (Authenticated user changes their own password)
+  if (url.pathname === "/api/crm/change-password" && request.method === "POST") {
+    try {
+      const body = (await request.json()) as { oldPassword?: string; currentPassword?: string; newPassword?: string };
+      const currentPass = body.oldPassword || body.currentPassword;
+      if (!currentPass || !body.newPassword) return error("Old and new passwords required", 400);
+      if (body.newPassword.length < 8) return error("New password must be at least 8 characters", 400);
+
+      const fullUser = await db
+        .prepare("SELECT password_hash, password_salt FROM crm_memberships WHERE user_id = ?")
+        .bind(user.id)
+        .first<{ password_hash: string; password_salt: string }>();
+      if (!fullUser) return error("User not found", 404);
+
+      const valid = await verifyPassword(currentPass, fullUser.password_hash, fullUser.password_salt);
+      if (!valid) return error("Current password is incorrect", 400);
+
+      await auth.changePassword(user.id, body.newPassword);
+      return json({ success: true, message: "Password updated successfully. Please sign in again." });
+    } catch (e) {
+      return error(e instanceof Error ? e.message : "Password change failed", 400);
+    }
   }
 
   // ---- Dashboard ----
@@ -412,36 +546,88 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     });
   }
 
-  // ---- Users (business admin) ----
+  // ---- Users (business admin & platform owner) ----
   if (url.pathname === "/api/crm/users" && request.method === "GET") {
     if (!hasPermission(user.role as CrmRole, "crm.users.read")) return error("Forbidden", 403);
-    const users = await auth.listUsers(user.businessId);
+    const targetBiz = getTargetBiz();
+    const users = await auth.listUsers(targetBiz);
     return json(users);
   }
 
   if (url.pathname === "/api/crm/users" && request.method === "POST") {
     if (!hasPermission(user.role as CrmRole, "crm.users.write")) return error("Forbidden", 403);
-    const body = await request.json() as { email?: string; displayName?: string; password?: string; role?: string };
+    const body = (await request.json()) as { email?: string; displayName?: string; password?: string; role?: string; businessId?: string };
     if (!body.email || !body.password || body.password.length < 8) {
       return error("Valid email and password (min 8 chars) required", 400);
     }
-    const allowedRoles = new Set(["business_admin", "sales_manager", "sales_rep"]);
-    const requestedRole = body.role || "sales_rep";
-    if (!allowedRoles.has(requestedRole)) {
-      return error("Cannot assign platform_owner or invalid role", 403);
+    const targetBiz = getTargetBiz(body as Record<string, unknown>);
+    const requestedRole = (body.role || "sales_rep") as CrmRole;
+
+    // Strict role hierarchy:
+    // business_admin can ONLY create sales_manager or sales_rep
+    if (user.role === "business_admin") {
+      if (!["sales_manager", "sales_rep"].includes(requestedRole)) {
+        return error("Business administrators can only provision sales managers or sales representatives", 403);
+      }
+    } else if (user.role !== "platform_owner") {
+      return error("Forbidden: Insufficient privileges to create users", 403);
     }
+
     try {
       const newUser = await auth.createUser({
-        businessId: user.businessId,
+        businessId: targetBiz,
         email: body.email,
         displayName: body.displayName || body.email.split("@")[0],
         password: body.password,
-        role: requestedRole as CrmRole,
+        role: requestedRole,
       });
-      await data.logCrmAudit(user.businessId, user.id, "user.create", "user", newUser.id, { email: newUser.email, role: newUser.role });
+      await data.logCrmAudit(targetBiz, user.id, "user.create", "user", newUser.id, { email: newUser.email, role: newUser.role });
       return json(newUser, 201);
     } catch (e) {
       return error(e instanceof Error ? e.message : "User creation failed", 400);
+    }
+  }
+
+  // ---- Invitations (Initial password setup without plaintext transmission) ----
+  if (url.pathname === "/api/crm/invitations" && request.method === "GET") {
+    if (!hasPermission(user.role as CrmRole, "crm.invitations.read")) return error("Forbidden", 403);
+    const targetBiz = getTargetBiz();
+    const invitations = await auth.listInvitations(targetBiz);
+    return json(invitations);
+  }
+
+  if (url.pathname === "/api/crm/invitations" && request.method === "POST") {
+    if (!hasPermission(user.role as CrmRole, "crm.invitations.write")) return error("Forbidden", 403);
+    const body = (await request.json()) as { email?: string; displayName?: string; role?: string; businessId?: string; expiresInHours?: number };
+    if (!body.email) return error("Email required", 400);
+    const targetBiz = getTargetBiz(body as Record<string, unknown>);
+    const requestedRole = (body.role || "sales_rep") as CrmRole;
+
+    // Strict role hierarchy for invitations:
+    if (user.role === "business_admin") {
+      if (!["sales_manager", "sales_rep"].includes(requestedRole)) {
+        return error("Business administrators can only invite sales managers or sales representatives", 403);
+      }
+    } else if (user.role !== "platform_owner") {
+      return error("Forbidden", 403);
+    }
+
+    try {
+      const result = await auth.createInvitation({
+        businessId: targetBiz,
+        email: body.email,
+        role: requestedRole,
+        displayName: body.displayName,
+        invitedBy: user.email,
+        expiresInHours: body.expiresInHours,
+      });
+      await data.logCrmAudit(targetBiz, user.id, "invitation.create", "invitation", result.invitationId, { email: body.email, role: requestedRole });
+      return json({
+        ...result,
+        inviteUrl: `/crm?invite=${result.inviteToken}`,
+      }, 201);
+    } catch (e) {
+      return error(e instanceof Error ? e.message : "Invitation creation failed", 400);
     }
   }
 

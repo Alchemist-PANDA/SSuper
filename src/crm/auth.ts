@@ -73,9 +73,34 @@ export interface CrmSession {
   expiresAt: string;
 }
 
+export interface CrmInvitation {
+  id: string;
+  businessId: string;
+  email: string;
+  role: CrmRole;
+  displayName: string;
+  tokenHash: string;
+  invitedBy: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  createdAt: string;
+}
+
+export interface CrmPasswordReset {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
 /** Permission definitions per role */
 const ROLE_PERMISSIONS: Record<CrmRole, Set<string>> = {
   platform_owner: new Set([
+    "platform.admin.read", "platform.admin.write",
+    "platform.businesses.read", "platform.businesses.write",
+    "platform.config.read", "platform.config.write",
     "crm.leads.read", "crm.leads.write", "crm.leads.delete", "crm.leads.export",
     "crm.contacts.read", "crm.contacts.write", "crm.contacts.delete",
     "crm.pipeline.read", "crm.pipeline.write", "crm.pipeline.configure",
@@ -83,6 +108,7 @@ const ROLE_PERMISSIONS: Record<CrmRole, Set<string>> = {
     "crm.activities.read", "crm.activities.write",
     "crm.analytics.read",
     "crm.users.read", "crm.users.write", "crm.users.delete",
+    "crm.invitations.read", "crm.invitations.write",
     "crm.settings.read", "crm.settings.write",
     "crm.audit.read",
     "crm.export",
@@ -95,6 +121,7 @@ const ROLE_PERMISSIONS: Record<CrmRole, Set<string>> = {
     "crm.activities.read", "crm.activities.write",
     "crm.analytics.read",
     "crm.users.read", "crm.users.write",
+    "crm.invitations.read", "crm.invitations.write",
     "crm.settings.read", "crm.settings.write",
     "crm.audit.read",
     "crm.export",
@@ -302,6 +329,184 @@ export class CrmAuthService {
   async deactivateUser(userId: string): Promise<void> {
     await this.db.prepare("UPDATE crm_memberships SET status = 'inactive', updated_at = datetime('now') WHERE user_id = ?").bind(userId).run();
     await this.revokeAllSessions(userId);
+  }
+
+  async getUserById(userId: string): Promise<CrmUser | null> {
+    const r = await this.db
+      .prepare("SELECT user_id as id, business_id, email, display_name, role, status, last_login_at, created_at FROM crm_memberships WHERE user_id = ?")
+      .bind(userId)
+      .first<{ id: string; business_id: string; email: string; display_name: string; role: string; status: string; last_login_at: string; created_at: string }>();
+    if (!r) return null;
+    return {
+      id: r.id,
+      businessId: r.business_id,
+      email: r.email,
+      displayName: r.display_name,
+      role: r.role as CrmRole,
+      status: r.status,
+      lastLoginAt: r.last_login_at,
+      createdAt: r.created_at,
+    };
+  }
+
+  async getUserByEmail(email: string): Promise<CrmUser | null> {
+    const r = await this.db
+      .prepare("SELECT user_id as id, business_id, email, display_name, role, status, last_login_at, created_at FROM crm_memberships WHERE email = ?")
+      .bind(email.toLowerCase().trim())
+      .first<{ id: string; business_id: string; email: string; display_name: string; role: string; status: string; last_login_at: string; created_at: string }>();
+    if (!r) return null;
+    return {
+      id: r.id,
+      businessId: r.business_id,
+      email: r.email,
+      displayName: r.display_name,
+      role: r.role as CrmRole,
+      status: r.status,
+      lastLoginAt: r.last_login_at,
+      createdAt: r.created_at,
+    };
+  }
+
+  async getPlatformOwnerCount(): Promise<number> {
+    try {
+      const r = await this.db
+        .prepare("SELECT COUNT(*) as cnt FROM crm_memberships WHERE role = 'platform_owner' AND status = 'active'")
+        .first<{ cnt: number }>();
+      return r?.cnt || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async createInvitation(input: {
+    businessId: string;
+    email: string;
+    role: CrmRole;
+    displayName?: string;
+    invitedBy: string;
+    expiresInHours?: number;
+  }): Promise<{ invitationId: string; inviteToken: string; expiresAt: string }> {
+    const inviteId = `inv_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const inviteToken = generateSessionToken();
+    const tokenHash = await sha256(inviteToken);
+    const hours = input.expiresInHours || 72; // 3 days default
+    const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+    const now = new Date().toISOString();
+
+    await this.db
+      .prepare(`INSERT INTO crm_invitations (id, business_id, email, role, display_name, token_hash, invited_by, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(inviteId, input.businessId, input.email.toLowerCase().trim(), input.role, input.displayName || "", tokenHash, input.invitedBy, expiresAt, now)
+      .run();
+
+    return { invitationId: inviteId, inviteToken, expiresAt };
+  }
+
+  async getInvitationByToken(token: string): Promise<CrmInvitation | null> {
+    const tokenHash = await sha256(token);
+    const nowIso = new Date().toISOString();
+    const r = await this.db
+      .prepare("SELECT id, business_id, email, role, display_name, token_hash, invited_by, expires_at, accepted_at, created_at FROM crm_invitations WHERE token_hash = ? AND expires_at > ? AND accepted_at IS NULL")
+      .bind(tokenHash, nowIso)
+      .first<{
+        id: string; business_id: string; email: string; role: string; display_name: string; token_hash: string; invited_by: string; expires_at: string; accepted_at: string | null; created_at: string;
+      }>();
+    if (!r) return null;
+    return {
+      id: r.id,
+      businessId: r.business_id,
+      email: r.email,
+      role: r.role as CrmRole,
+      displayName: r.display_name,
+      tokenHash: r.token_hash,
+      invitedBy: r.invited_by,
+      expiresAt: r.expires_at,
+      acceptedAt: r.accepted_at,
+      createdAt: r.created_at,
+    };
+  }
+
+  async acceptInvitation(token: string, password: string, displayName?: string): Promise<CrmUser> {
+    const invite = await this.getInvitationByToken(token);
+    if (!invite) throw new Error("Invalid or expired invitation token");
+    if (password.length < 8) throw new Error("Password must be at least 8 characters");
+
+    // Create user account
+    const user = await this.createUser({
+      businessId: invite.businessId,
+      email: invite.email,
+      displayName: displayName || invite.displayName || invite.email.split("@")[0],
+      password,
+      role: invite.role,
+    });
+
+    // Mark invitation accepted
+    const now = new Date().toISOString();
+    await this.db
+      .prepare("UPDATE crm_invitations SET accepted_at = ? WHERE id = ?")
+      .bind(now, invite.id)
+      .run();
+
+    return user;
+  }
+
+  async listInvitations(businessId: string): Promise<Omit<CrmInvitation, "tokenHash">[]> {
+    const { results } = await this.db
+      .prepare("SELECT id, business_id, email, role, display_name, invited_by, expires_at, accepted_at, created_at FROM crm_invitations WHERE business_id = ? ORDER BY created_at DESC LIMIT 50")
+      .bind(businessId)
+      .all<{
+        id: string; business_id: string; email: string; role: string; display_name: string; invited_by: string; expires_at: string; accepted_at: string | null; created_at: string;
+      }>();
+    return (results || []).map((r) => ({
+      id: r.id,
+      businessId: r.business_id,
+      email: r.email,
+      role: r.role as CrmRole,
+      displayName: r.display_name,
+      invitedBy: r.invited_by,
+      expiresAt: r.expires_at,
+      acceptedAt: r.accepted_at,
+      createdAt: r.created_at,
+    }));
+  }
+
+  async createPasswordReset(email: string): Promise<{ resetToken: string; expiresAt: string } | null> {
+    const user = await this.getUserByEmail(email);
+    if (!user || user.status !== "active") return null;
+
+    const resetId = `rst_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const resetToken = generateSessionToken();
+    const tokenHash = await sha256(resetToken);
+    const expiresAt = new Date(Date.now() + 3600 * 1000).toISOString(); // 1 hour
+    const now = new Date().toISOString();
+
+    await this.db
+      .prepare("INSERT INTO crm_password_resets (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(resetId, user.id, tokenHash, expiresAt, now)
+      .run();
+
+    return { resetToken, expiresAt };
+  }
+
+  async resetPassword(token: string, newPassword: string): Promise<boolean> {
+    if (newPassword.length < 8) throw new Error("Password must be at least 8 characters");
+    const tokenHash = await sha256(token);
+    const nowIso = new Date().toISOString();
+
+    const row = await this.db
+      .prepare("SELECT id, user_id FROM crm_password_resets WHERE token_hash = ? AND expires_at > ? AND used_at IS NULL")
+      .bind(tokenHash, nowIso)
+      .first<{ id: string; user_id: string }>();
+
+    if (!row) return false;
+
+    // Change password
+    await this.changePassword(row.user_id, newPassword);
+
+    // Mark reset used
+    await this.db.prepare("UPDATE crm_password_resets SET used_at = ? WHERE id = ?").bind(nowIso, row.id).run();
+
+    return true;
   }
 
   async cleanupExpiredSessions(): Promise<void> {

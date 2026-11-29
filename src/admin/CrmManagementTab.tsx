@@ -19,11 +19,13 @@ export function CrmManagementTab({ businesses, loading, onRefresh }: CrmManageme
 
   // CRM User Provisioning state
   const [provisioningBizId, setProvisioningBizId] = useState<string | null>(null);
+  const [provMode, setProvMode] = useState<"invite" | "direct">("invite");
   const [provEmail, setProvEmail] = useState("");
   const [provName, setProvName] = useState("");
   const [provPass, setProvPass] = useState("");
   const [provRole, setProvRole] = useState("business_admin");
   const [provBusy, setProvBusy] = useState(false);
+  const [generatedInviteUrl, setGeneratedInviteUrl] = useState<string | null>(null);
 
   const loadSummaries = useCallback(async () => {
     const entries = await Promise.all(
@@ -93,22 +95,39 @@ export function CrmManagementTab({ businesses, loading, onRefresh }: CrmManageme
 
   const handleProvisionSubmit = async (e: React.FormEvent, biz: BusinessSummary) => {
     e.preventDefault();
-    if (!provEmail.trim() || provPass.length < 8) return;
+    if (!provEmail.trim()) return;
+    if (provMode === "direct" && provPass.length < 8) return;
     setProvBusy(true);
     try {
-      const res = await adminApi.provisionCrmUser(biz.id, {
-        email: provEmail.trim(),
-        displayName: provName.trim() || undefined,
-        password: provPass,
-        role: provRole,
-      });
-      setResults((prev) => ({
-        ...prev,
-        [biz.id]: {
-          success: true,
-          message: `Provisioned CRM user ${res.user.email} (${res.user.role}). Sign in at /crm.`,
-        },
-      }));
+      if (provMode === "invite") {
+        const res = await adminApi.createInvitation(biz.id, {
+          email: provEmail.trim(),
+          displayName: provName.trim() || undefined,
+          role: provRole,
+        });
+        setGeneratedInviteUrl(res.inviteUrl);
+        setResults((prev) => ({
+          ...prev,
+          [biz.id]: {
+            success: true,
+            message: `One-time invite link generated for ${provEmail.trim()} (${provRole}). Plaintext passwords never exposed: ${res.inviteUrl}`,
+          },
+        }));
+      } else {
+        const res = await adminApi.provisionCrmUser(biz.id, {
+          email: provEmail.trim(),
+          displayName: provName.trim() || undefined,
+          password: provPass,
+          role: provRole,
+        });
+        setResults((prev) => ({
+          ...prev,
+          [biz.id]: {
+            success: true,
+            message: `Provisioned CRM user ${res.user.email} (${res.user.role}). Sign in at /crm.`,
+          },
+        }));
+      }
       setProvisioningBizId(null);
       setProvEmail("");
       setProvName("");
@@ -119,7 +138,7 @@ export function CrmManagementTab({ businesses, loading, onRefresh }: CrmManageme
         ...prev,
         [biz.id]: {
           success: false,
-          message: err instanceof Error ? err.message : "Failed to provision CRM user",
+          message: err instanceof Error ? err.message : "Failed to provision CRM account",
         },
       }));
     } finally {
@@ -243,63 +262,91 @@ export function CrmManagementTab({ businesses, loading, onRefresh }: CrmManageme
 
               {/* Provision CRM User Form */}
               {isProvisioning && (
-                <form
-                  onSubmit={(e) => handleProvisionSubmit(e, biz)}
-                  className="rounded-xl border border-indigo-800/70 bg-slate-950/90 p-4 grid grid-cols-1 sm:grid-cols-5 gap-2.5 items-end"
-                >
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Email</label>
-                    <input
-                      type="email"
-                      required
-                      value={provEmail}
-                      onChange={(e) => setProvEmail(e.target.value)}
-                      placeholder="sales@company.com"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
-                    />
+                <div className="rounded-xl border border-indigo-800/70 bg-slate-950/90 p-4 space-y-3">
+                  <div className="flex items-center gap-3 text-xs">
+                    <span className="text-slate-400 font-medium">Provisioning Method:</span>
+                    <label className="flex items-center gap-1.5 cursor-pointer text-slate-200">
+                      <input
+                        type="radio"
+                        name={`prov-mode-${biz.id}`}
+                        checked={provMode === "invite"}
+                        onChange={() => setProvMode("invite")}
+                      />
+                      <span>One-Time Invite Link (Zero plaintext passwords)</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer text-slate-200">
+                      <input
+                        type="radio"
+                        name={`prov-mode-${biz.id}`}
+                        checked={provMode === "direct"}
+                        onChange={() => setProvMode("direct")}
+                      />
+                      <span>Direct Password</span>
+                    </label>
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Display Name</label>
-                    <input
-                      type="text"
-                      value={provName}
-                      onChange={(e) => setProvName(e.target.value)}
-                      placeholder="Sales Lead"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Password (min 8)</label>
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      value={provPass}
-                      onChange={(e) => setProvPass(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Role</label>
-                    <select
-                      value={provRole}
-                      onChange={(e) => setProvRole(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
-                    >
-                      <option value="business_admin">business_admin</option>
-                      <option value="sales_manager">sales_manager</option>
-                      <option value="sales_rep">sales_rep</option>
-                    </select>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={provBusy}
-                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white disabled:opacity-50"
+
+                  <form
+                    onSubmit={(e) => handleProvisionSubmit(e, biz)}
+                    className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end"
                   >
-                    {provBusy ? "Creating..." : "Create Login"}
-                  </button>
-                </form>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Email</label>
+                      <input
+                        type="email"
+                        required
+                        value={provEmail}
+                        onChange={(e) => setProvEmail(e.target.value)}
+                        placeholder="admin@company.com"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Display Name</label>
+                      <input
+                        type="text"
+                        value={provName}
+                        onChange={(e) => setProvName(e.target.value)}
+                        placeholder="Administrator"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      />
+                    </div>
+                    {provMode === "direct" && (
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Password (min 8)</label>
+                        <input
+                          type="password"
+                          required
+                          minLength={8}
+                          value={provPass}
+                          onChange={(e) => setProvPass(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                        />
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Role</label>
+                      <select
+                        value={provRole}
+                        onChange={(e) => setProvRole(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      >
+                        <option value="business_admin">business_admin</option>
+                        <option value="sales_manager">sales_manager</option>
+                        <option value="sales_rep">sales_rep</option>
+                      </select>
+                    </div>
+                    <div className={provMode === "invite" ? "sm:col-span-1" : ""}>
+                      <button
+                        type="submit"
+                        disabled={provBusy}
+                        className="w-full px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        {provBusy ? "Processing..." : provMode === "invite" ? "Generate Invite Link" : "Create Account"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
               )}
 
               {res && (

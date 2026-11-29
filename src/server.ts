@@ -33,7 +33,7 @@ import { BUSINESS_TEMPLATES } from "./config/templates";
 import { googleToken, SheetsAdapter } from "./sheets";
 import { handleCrmRoutes } from "./crm/routes";
 import { CrmDataService } from "./crm/data";
-import { CrmAuthService, type CrmRole } from "./crm/auth";
+import { CrmAuthService, type CrmRole, verifyPassword } from "./crm/auth";
 
 const UNIVERSAL_SAFETY_CONSTRAINTS = `
 CONDUCT AND SAFETY:
@@ -962,18 +962,51 @@ export class ChatAgent extends AIChatAgent<Env> {
 async function checkAdminAuth(
   request: Request,
   env: Env,
-): Promise<{ authorized: boolean; actor: string }> {
-  // 1. Cloudflare Access verification (Strict: Requires configured CF_ACCESS_AUD and valid JWT assertion)
+): Promise<{ authorized: boolean; actor: string; role?: string; userId?: string }> {
+  // 1. Unified CRM / Platform Owner Session verification
+  if (env.DB) {
+    const cookieHeader = request.headers.get("Cookie");
+    let crmToken: string | null = null;
+    if (cookieHeader) {
+      const match = cookieHeader.match(/crm_session=([^;]+)/);
+      if (match) crmToken = decodeURIComponent(match[1]);
+    }
+    if (!crmToken) {
+      const authHeader = request.headers.get("Authorization");
+      if (authHeader?.startsWith("Bearer crm:")) {
+        crmToken = authHeader.slice(11);
+      }
+    }
+    if (crmToken) {
+      const crmAuth = new CrmAuthService(env.DB);
+      const sessionResult = await crmAuth.validateSession(crmToken);
+      if (sessionResult) {
+        if (sessionResult.user.role === "platform_owner") {
+          return {
+            authorized: true,
+            actor: `owner:${sessionResult.user.email}`,
+            role: "platform_owner",
+            userId: sessionResult.user.id,
+          };
+        } else {
+          // Strictly reject business users from platform administration
+          return { authorized: false, actor: `forbidden:${sessionResult.user.role}` };
+        }
+      }
+    }
+  }
+
+  // 2. Cloudflare Access verification (Strict: Requires configured CF_ACCESS_AUD and valid JWT assertion)
   const cfJwt = request.headers.get("Cf-Access-Jwt-Assertion");
   const cfEmail = request.headers.get("Cf-Access-Authenticated-User-Email");
   if (cfJwt && env.CF_ACCESS_AUD) {
     const verified = verifyCloudflareAccessJwt(cfJwt, env.CF_ACCESS_AUD, cfEmail || undefined);
     if (verified.valid && verified.email) {
-      return { authorized: true, actor: verified.email };
+      return { authorized: true, actor: verified.email, role: "platform_owner" };
     }
   }
 
-  // 2. HTTP Bearer Token (for CLI / tests / automated tools)
+  // 3. HTTP Bearer Token (for CLI / tests / automated tools with protected ADMIN_TOKEN)
   const authHeader = request.headers.get("Authorization");
   if (authHeader && authHeader.startsWith("Bearer ")) {
     const token = authHeader.substring(7).trim();
@@ -981,15 +1014,15 @@ async function checkAdminAuth(
     if (expected && token === expected) {
       // If Bearer token is valid and CF Access authenticated email header is also present, attribute actor
       const actor = cfEmail ? `admin:${cfEmail}` : "admin:bearer";
-      return { authorized: true, actor };
+      return { authorized: true, actor, role: "platform_owner" };
     }
   }
 
-  // 3. Secure HttpOnly session cookie (for web browser admin console)
+  // 4. Secure HttpOnly session cookie (legacy admin session cookie)
   if (env.SESSION_SECRET) {
     const valid = await verifyAdminSessionCookie(request.headers.get("Cookie"), env.SESSION_SECRET);
     if (valid) {
-      return { authorized: true, actor: "admin:session" };
+      return { authorized: true, actor: "admin:session", role: "platform_owner" };
     }
   }
 
@@ -1087,13 +1120,62 @@ export default {
     // CONTROL CENTER: Admin REST Endpoints
     // ==========================================
     if (url.pathname.startsWith("/api/admin")) {
-      // POST /api/admin/login (Cookie-based secure login)
+      // POST /api/admin/login (Supports email+password login and token login)
       if (url.pathname === "/api/admin/login" && request.method === "POST") {
         try {
-          const body = (await request.json()) as { token?: string };
+          const body = (await request.json()) as { token?: string; email?: string; password?: string };
+
+          // Mode A: Email + Password authentication (Platform Owner)
+          if (body.email && body.password) {
+            if (!env.DB) {
+              return Response.json({ error: "Database unavailable" }, { status: 503, headers: corsHeaders });
+            }
+            const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+            const crmAuth = new CrmAuthService(env.DB);
+            const loginResult = await crmAuth.login(body.email, body.password, ip === "unknown" ? undefined : ip);
+
+            if (!loginResult) {
+              return new Response(JSON.stringify({ error: "Invalid email or password" }), {
+                status: 401,
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              });
+            }
+
+            if (loginResult.user.role !== "platform_owner") {
+              return new Response(JSON.stringify({ error: "Access restricted to platform administrators" }), {
+                status: 403,
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              });
+            }
+
+            const crmCookie = `crm_session=${encodeURIComponent(loginResult.sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400; Secure`;
+            const adminCookie = await createAdminSessionCookie(
+              env.SESSION_SECRET || "fallback-secret-minimum-16-chars",
+            );
+
+            return new Response(
+              JSON.stringify({
+                success: true,
+                actor: `owner:${loginResult.user.email}`,
+                role: loginResult.user.role,
+                csrfToken: loginResult.csrfToken,
+                user: loginResult.user,
+              }),
+              {
+                status: 200,
+                headers: {
+                  ...corsHeaders,
+                  "Content-Type": "application/json",
+                  "Set-Cookie": `${crmCookie}, ${adminCookie}`,
+                },
+              },
+            );
+          }
+
+          // Mode B: Protected server-side token login (Automated tools / CLI / tests)
           const expected = env.ADMIN_TOKEN;
           if (!expected || !body.token || body.token.trim() !== expected.trim()) {
-            return new Response(JSON.stringify({ error: "Invalid administrator token" }), {
+            return new Response(JSON.stringify({ error: "Invalid administrator credentials" }), {
               status: 401,
               headers: { ...corsHeaders, "Content-Type": "application/json" },
             });
@@ -1101,7 +1183,7 @@ export default {
           const cookie = await createAdminSessionCookie(
             env.SESSION_SECRET || "fallback-secret-minimum-16-chars",
           );
-          return new Response(JSON.stringify({ success: true, actor: "admin:session" }), {
+          return new Response(JSON.stringify({ success: true, actor: "admin:session", role: "platform_owner" }), {
             status: 200,
             headers: {
               ...corsHeaders,
@@ -1119,12 +1201,20 @@ export default {
 
       // POST /api/admin/logout
       if (url.pathname === "/api/admin/logout" && request.method === "POST") {
+        if (env.DB) {
+          const cookieHeader = request.headers.get("Cookie");
+          const match = cookieHeader?.match(/crm_session=([^;]+)/);
+          if (match) {
+            const crmAuth = new CrmAuthService(env.DB);
+            await crmAuth.logout(decodeURIComponent(match[1])).catch(() => {});
+          }
+        }
         return new Response(JSON.stringify({ success: true }), {
           status: 200,
           headers: {
             ...corsHeaders,
             "Content-Type": "application/json",
-            "Set-Cookie": "apex_admin_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+            "Set-Cookie": "apex_admin_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure, crm_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
           },
         });
       }
@@ -1133,10 +1223,61 @@ export default {
 
       // GET /api/admin/auth-check
       if (url.pathname === "/api/admin/auth-check" && request.method === "GET") {
-        return new Response(JSON.stringify({ authenticated: auth.authorized, actor: auth.actor }), {
-          status: auth.authorized ? 200 : 401,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
+        return new Response(
+          JSON.stringify({
+            authenticated: auth.authorized,
+            actor: auth.actor,
+            role: auth.role || "platform_owner",
+            userId: auth.userId,
+          }),
+          {
+            status: auth.authorized ? 200 : 401,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          },
+        );
+      }
+
+      // POST /api/admin/setup-owner (Bootstrap platform owner or add new platform owner)
+      if (url.pathname === "/api/admin/setup-owner" && request.method === "POST") {
+        if (!env.DB) return Response.json({ error: "Database unavailable" }, { status: 503, headers: corsHeaders });
+        const crmAuth = new CrmAuthService(env.DB);
+        const ownerCount = await crmAuth.getPlatformOwnerCount();
+
+        // If a platform owner already exists, caller must be authorized (admin token or existing platform owner)
+        if (ownerCount > 0 && !auth.authorized) {
+          return Response.json(
+            { error: "Unauthorized. Platform owner setup requires administrative authorization." },
+            { status: 401, headers: corsHeaders },
+          );
+        }
+
+        const body = (await request.json()) as { email?: string; password?: string; displayName?: string };
+        if (!body.email || !body.password || body.password.length < 8) {
+          return Response.json(
+            { error: "Valid email and password (minimum 8 characters) required" },
+            { status: 400, headers: corsHeaders },
+          );
+        }
+
+        try {
+          const user = await crmAuth.createUser({
+            businessId: "__platform__",
+            email: body.email,
+            displayName: body.displayName || "Platform Administrator",
+            password: body.password,
+            role: "platform_owner",
+          });
+
+          return Response.json(
+            { success: true, message: "Platform owner provisioned successfully", user: { id: user.id, email: user.email, role: user.role } },
+            { status: 201, headers: corsHeaders },
+          );
+        } catch (err) {
+          return Response.json(
+            { error: err instanceof Error ? err.message : "Failed to provision platform owner" },
+            { status: 400, headers: corsHeaders },
+          );
+        }
       }
 
       if (!auth.authorized) {
@@ -1147,7 +1288,7 @@ export default {
       }
 
       // CSRF check for cookie-authenticated admin mutations
-      const isCookieAuth = auth.actor === "admin:session";
+      const isCookieAuth = auth.actor === "admin:session" || auth.actor.startsWith("owner:");
       const csrfCheck = verifyAdminCsrf(request, isCookieAuth);
       if (!csrfCheck.valid) {
         return new Response(
@@ -1160,6 +1301,29 @@ export default {
             headers: { ...corsHeaders, "Content-Type": "application/json" },
           },
         );
+      }
+
+      // POST /api/admin/change-password (Authenticated platform owner changes their password)
+      if (url.pathname === "/api/admin/change-password" && request.method === "POST") {
+        if (!env.DB) return Response.json({ error: "Database unavailable" }, { status: 503, headers: corsHeaders });
+        const body = (await request.json()) as { oldPassword?: string; newPassword?: string };
+        if (!body.oldPassword || !body.newPassword || body.newPassword.length < 8) {
+          return Response.json({ error: "Old password and new password (min 8 chars) required" }, { status: 400, headers: corsHeaders });
+        }
+        if (!auth.userId) {
+          return Response.json({ error: "Password change only available for user-authenticated sessions" }, { status: 400, headers: corsHeaders });
+        }
+        const fullUser = await env.DB
+          .prepare("SELECT password_hash, password_salt FROM crm_memberships WHERE user_id = ?")
+          .bind(auth.userId)
+          .first<{ password_hash: string; password_salt: string }>();
+        if (!fullUser) return Response.json({ error: "User not found" }, { status: 404, headers: corsHeaders });
+        const valid = await verifyPassword(body.oldPassword, fullUser.password_hash, fullUser.password_salt);
+        if (!valid) return Response.json({ error: "Current password is incorrect" }, { status: 400, headers: corsHeaders });
+
+        const crmAuth = new CrmAuthService(env.DB);
+        await crmAuth.changePassword(auth.userId, body.newPassword);
+        return Response.json({ success: true, message: "Password updated successfully" }, { headers: corsHeaders });
       }
 
       const registry = getRegistry(env);
@@ -1233,14 +1397,44 @@ export default {
         return Response.json(list, { headers: corsHeaders });
       }
 
-      // POST /api/admin/businesses: Create a new business
+      // POST /api/admin/businesses: Create a new business (with optional initial admin provisioning)
       if (url.pathname === "/api/admin/businesses" && request.method === "POST") {
         try {
-          const body = (await request.json()) as Parameters<typeof registry.createBusiness>[0];
+          const body = (await request.json()) as Parameters<typeof registry.createBusiness>[0] & {
+            adminEmail?: string;
+            adminPassword?: string;
+            adminDisplayName?: string;
+          };
           const actor =
             request.headers.get("Cf-Access-Authenticated-User-Email") || auth.actor || "admin";
           const created = await registry.createBusiness(body, actor);
-          return Response.json(created, { status: 201, headers: corsHeaders });
+
+          let adminUser = null;
+          let invitation = null;
+          if (body.adminEmail && env.DB) {
+            const crmAuth = new CrmAuthService(env.DB);
+            const crmData = new CrmDataService(env.DB);
+            await crmData.ensurePipelineStages(created.business.id);
+            if (body.adminPassword && body.adminPassword.length >= 8) {
+              adminUser = await crmAuth.createUser({
+                businessId: created.business.id,
+                email: body.adminEmail,
+                displayName: body.adminDisplayName || body.adminEmail.split("@")[0],
+                password: body.adminPassword,
+                role: "business_admin",
+              });
+            } else {
+              invitation = await crmAuth.createInvitation({
+                businessId: created.business.id,
+                email: body.adminEmail,
+                displayName: body.adminDisplayName || body.adminEmail.split("@")[0],
+                role: "business_admin",
+                invitedBy: actor,
+              });
+            }
+          }
+
+          return Response.json({ ...created, adminUser, invitation }, { status: 201, headers: corsHeaders });
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Failed to create business";
           return Response.json({ error: msg }, { status: 400, headers: corsHeaders });
@@ -1377,6 +1571,44 @@ export default {
             return Response.json({ user: newUser }, { status: 201, headers: corsHeaders });
           } catch (err) {
             return Response.json({ error: err instanceof Error ? err.message : "Failed to provision CRM user" }, { status: 400, headers: corsHeaders });
+          }
+        }
+
+        // POST /api/admin/businesses/:idOrSlug/invitations (Generate one-time invite token without plaintext password)
+        if (subPath === "/invitations" && request.method === "POST") {
+          const biz = await registry.getBusiness(idOrSlug);
+          if (!biz) return new Response("Not found", { status: 404, headers: corsHeaders });
+          if (!env.DB) return Response.json({ error: "D1 unavailable" }, { status: 503, headers: corsHeaders });
+          const body = (await request.json()) as { email?: string; displayName?: string; role?: string; expiresInHours?: number };
+          if (!body.email) {
+            return Response.json({ error: "Email is required" }, { status: 400, headers: corsHeaders });
+          }
+          const allowedRoles = new Set(["business_admin", "sales_manager", "sales_rep"]);
+          const role = allowedRoles.has(body.role || "") ? (body.role as CrmRole) : "business_admin";
+          const crmAuth = new CrmAuthService(env.DB);
+          const crmData = new CrmDataService(env.DB);
+          try {
+            await crmData.ensurePipelineStages(biz.id);
+            const result = await crmAuth.createInvitation({
+              businessId: biz.id,
+              email: body.email,
+              displayName: body.displayName,
+              role,
+              invitedBy: auth.actor || "admin",
+              expiresInHours: body.expiresInHours,
+            });
+            const inviteUrl = `${url.origin}/crm?invite=${result.inviteToken}`;
+            await registry.logAudit({
+              id: crypto.randomUUID(),
+              businessId: biz.id,
+              actor: auth.actor || "admin",
+              action: "crm.invitation.create",
+              details: { email: body.email, role, invitationId: result.invitationId },
+              createdAt: new Date().toISOString(),
+            });
+            return Response.json({ ...result, inviteUrl }, { status: 201, headers: corsHeaders });
+          } catch (err) {
+            return Response.json({ error: err instanceof Error ? err.message : "Failed to create invitation" }, { status: 400, headers: corsHeaders });
           }
         }
 

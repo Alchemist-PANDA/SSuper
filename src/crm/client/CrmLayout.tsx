@@ -22,8 +22,10 @@ interface CrmLayoutProps {
 }
 
 export function CrmLayout({ currentTab, onTabChange, children }: CrmLayoutProps) {
-  const { user, logout } = useCrm();
+  const { user, logout, businesses, activeBusinessId, setActiveBusinessId } = useCrm();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const isPlatformOwner = user?.role === "platform_owner";
 
   const navItems = [
     { id: "dashboard" as CrmTab, label: "Dashboard", icon: ChartPieSlice },
@@ -60,14 +62,37 @@ export function CrmLayout({ currentTab, onTabChange, children }: CrmLayoutProps)
               <div>
                 <div className="text-sm font-bold tracking-tight text-white flex items-center gap-2">
                   <span>AI-10-Sales CRM</span>
-                  <span className="hidden sm:inline-flex items-center gap-1 text-[10px] uppercase font-semibold tracking-wider px-2 py-0.5 rounded-full bg-indigo-950/80 text-indigo-300 border border-indigo-800">
-                    <Buildings size={10} />
-                    {user?.businessId || "Tenant"}
-                  </span>
+                  {isPlatformOwner ? (
+                    <span className="hidden sm:inline-flex items-center gap-1 text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                      Platform Owner
+                    </span>
+                  ) : (
+                    <span className="hidden sm:inline-flex items-center gap-1 text-[10px] uppercase font-semibold tracking-wider px-2 py-0.5 rounded-full bg-indigo-950/80 text-indigo-300 border border-indigo-800">
+                      <Buildings size={10} />
+                      {user?.businessId || "Tenant"}
+                    </span>
+                  )}
                 </div>
-                <div className="text-[11px] text-slate-400 hidden sm:block">
-                  Native Multi-Tenant Sales Hub
-                </div>
+                {isPlatformOwner && businesses.length > 0 ? (
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    <span className="text-[10px] text-slate-400">Tenant:</span>
+                    <select
+                      value={activeBusinessId}
+                      onChange={(e) => setActiveBusinessId(e.target.value)}
+                      className="text-[11px] bg-slate-800 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 focus:outline-none"
+                    >
+                      {businesses.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({b.slug})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-400 hidden sm:block">
+                    Native Multi-Tenant Sales Hub
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -109,6 +134,15 @@ export function CrmLayout({ currentTab, onTabChange, children }: CrmLayoutProps)
                 <User size={16} />
               </div>
             </div>
+
+            {isPlatformOwner && (
+              <a
+                href="/admin"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-300 border border-indigo-700/60 transition"
+              >
+                Control Center
+              </a>
+            )}
 
             <button
               onClick={() => void logout()}

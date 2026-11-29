@@ -25,6 +25,7 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("real_estate");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [adminEmail, setAdminEmail] = useState<string>("");
 
   // CRM test state
   const [crmTesting, setCrmTesting] = useState(false);
@@ -149,13 +150,14 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
     setSubmitting(true);
     setError(null);
     try {
-      const payload: CreateBusinessInput = {
+      const payload = {
         name: data.name.trim(),
         slug: data.slug.trim().toLowerCase(),
         category: data.category || "generic",
         templateId: selectedTemplateId,
         identity: data.identity,
         googleSheetId: data.googleSheetId?.trim() || undefined,
+        adminEmail: adminEmail.trim() || undefined,
       };
 
       const res = await adminApi.createBusiness(payload);
@@ -393,6 +395,22 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1">
                   Ensure the platform service account has Editor access to this spreadsheet.
+                </p>
+              </div>
+
+              <div className="pt-3 border-t border-slate-800">
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Business Administrator Email (Optional)
+                </label>
+                <input
+                  type="email"
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="admin@mybusiness.com"
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Generates an initial business_admin role invitation for this business tenant upon creation.
                 </p>
               </div>
 
