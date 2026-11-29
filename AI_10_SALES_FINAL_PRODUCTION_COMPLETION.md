@@ -1,64 +1,63 @@
-# AI-10-SALES — Final Production Completion & Consolidated Verification Report
+# AI-10-SALES — Final Production Completion & Closure Report
 
-## 1. Final Release Summary
+## 1. Final Release Baseline
 - **Production Worker:** `ai-super-sales-agent-x-production`
 - **Production URL:** `https://ai-super-sales-agent-x-production.city-science-academy-digital-campus.workers.dev`
-- **Production Version ID:** `6b39162a-47a7-498d-8d42-a9f9a8fa6adf`
+- **Final Production Version ID:** `688f4eaf-8f75-4c89-9905-84415e9a9951`
 - **Staging Worker:** `ai-super-sales-agent-x-staging`
 - **Staging URL:** `https://ai-super-sales-agent-x-staging.city-science-academy-digital-campus.workers.dev`
-- **Staging Version ID:** `602634f5-42c9-4487-aa75-7b207166e6e7`
-- **Implementation Commit:** `5b3747b` (branch `master`)
-- **Database Migration:** `0004_auth_and_platform_owner.sql` applied remotely (`--remote`) to both `ai-sales-registry-staging` and `ai-sales-registry-production`
-- **Recoverable Production D1 Backup:** `backups/prod_d1_backup_final.sql` (verified restorable into SQLite with all `10` businesses intact)
+- **Final Staging Version ID:** `e456d7c2-ee33-4d9e-95f9-a4a88f4a0e61`
+- **Implementation Git Commit:** `3e55ed7` (branch `master`)
+- **Database Migration:** `0004_auth_and_platform_owner.sql` applied remotely (`--remote`) to `ai-sales-registry-staging` and `ai-sales-registry-production`
+- **Production D1 Backup:** `backups/prod_d1_backup_final.sql` (verified restorable into SQLite with `10` businesses intact)
 
 ---
 
-## 2. Priority 1 — Authentication Acceptance & Security Hardening
-- **Exposed Token Invalidation & Rotation:** `ADMIN_TOKEN` rotated independently on staging and production via `scripts/rotate_admin_tokens.mjs`. Previous tokens return `401`. New tokens are stored strictly in gitignored files (`.production_admin_token`, `.staging_admin_token`, `.production_session_secret`, `backups/`).
-- **First-Time `platform_owner` Setup Protection (`src/server.ts`, `src/admin/ControlCenter.tsx`, `src/admin/api.ts`):** Closed an unauthenticated bootstrap gap on `POST /api/admin/setup-owner` so it **always** requires administrative authorization (`auth.authorized` or matching `ADMIN_TOKEN`), even when `ownerCount === 0`. Verified on live staging and production (`401` on unauthenticated `setup-owner`).
-- **Password Recovery Security (`src/crm/routes.ts`, `src/crm/client/CrmLogin.tsx`):**
-  - Confirmed no external email delivery service (SMTP/Resend/SendGrid) is bound to the Worker.
-  - Removed `resetToken` and `expiresAt` from the public `POST /api/crm/forgot-password` JSON response so tokens can never be leaked to unauthenticated callers. Verified on both live staging and production.
-  - Added authenticated admin-issued out-of-band recovery link generation (`POST /api/crm/users/:userId/reset-link`) enforcing tenant isolation and role hierarchy (`business_admin` can only issue links for `sales_manager` / `sales_rep` within their own tenant).
-- **Expiration, Single-Use & Tenant Binding (`tests/unified_auth_rbac.test.mjs`):**
-  - Verified `10/10` auth & RBAC tests including expired invitation rejection, expired password reset rejection, single-use token consumption, and strict tenant binding.
-- **External / Owner Dependency:** Human `platform_owner` account on production awaits owner email/password provisioning via `/admin` → **First Setup** using `.production_admin_token` (no unauthorized owner accounts were created in production).
+## 2. Section 1 — Durable Objects SQLite Audit & Optimization
+- **Root Cause Identified:** Cloudflare's Durable Objects Free Tier enforces an account-wide daily cap of **100,000 rows read / 24h** across all Workers (`79035b9e8ef2ec2993eec4c5dd11c62d`). Once exhausted, even `@cloudflare/ai-chat` / `agents` `new Agent()` (`_ensureSchema()`) fails with `SqlError: SQL query failed: Exceeded allowed rows read in Durable Objects free tier.`
+- **Confirmed Inefficiencies Fixed (`3e55ed7`):**
+  1. **Eliminated 10 DO wakeups per dashboard load (`src/server.ts`):** `GET /api/admin/overview` previously woke up 10 coordinator DOs (`coord.crmMetrics()`) per request (~150 SQLite queries). Now it queries D1 `crm_event_delivery` directly (**0 DO wakeups / 0 DO row reads**).
+  2. **Eliminated unindexed 5,000-row backfill scan (`src/central_crm.ts`):** `CentralCRM` constructor previously scanned `crm_events ORDER BY created_at DESC LIMIT 5000` whenever `owner_leads` was empty. Added `crm_events_created_at` index, `SELECT 1 FROM crm_events LIMIT 1` guard, and `crm_meta` `owner_leads_backfilled = '1'` flag so backfill runs at most once per coordinator.
+  3. **Throttled `usage_counters` pruning & added index (`src/central_crm.ts`):** Added `usage_counters_expires` index, throttled `DELETE FROM usage_counters WHERE expires < ?` to at most once every 60 seconds per DO isolate, and filtered `metrics()` to active counters (`WHERE expires >= ? LIMIT 50`).
+  4. **Eliminated N+1 queries in `drain()` (`src/central_crm.ts`):** Cached `crm_leads` lookups per batch with `leadCache.clear()` after `reserve()`.
+  5. **Cached `hasTrackedEvents` in `ChatAgent` (`src/server.ts`):** Avoided repeated `SELECT 1 FROM sales_events LIMIT 1` checks on every turn.
+- **Capacity Requirement:** After optimization, each conversation consumes ~20–40 DO row reads (mostly `agents` SDK internal tables). The Free Tier (100k rows/day account-wide) is insufficient for multi-tenant production traffic and repeated automated QA runs. **Minimum Required Subscription:** **Cloudflare Workers Paid (\$5/month)**, which provides **25 billion DO rows read/month** (250,000× the free daily allowance).
 
 ---
 
-## 3. Priority 2 — AI Sales Engine
-- **Conversation Memory & Qualification Context (`src/server.ts`):** Injected structured `CONVERSATION_MEMORY` (`stage`, `leadScore`, `qualificationStatus`, `humanHandoverRequested`, `bookingIntent`, `consentGranted`, `knownContact`, `qualification`) into the AI provider system prompt so the model never re-asks already-captured customer information.
-- **Multilingual Capabilities (`src/server.ts`, `src/contact.ts`, `src/consultative_engine.ts`):**
-  - Added explicit `MULTILINGUAL` prompt directives to reply in the customer's exact language while preserving verified business pricing, tiers, and policies.
-  - Expanded `extractVerifiedContactInfo` (`src/contact.ts`) and `generateConsultativeSalesResponse` (`src/consultative_engine.ts`) with multilingual consent, consent-withdrawal, and human escalation phrases (Spanish, French, Portuguese, German alongside English).
+## 3. Section 2 — Live AI Acceptance Status
+- **Local E2E Lifecycle (`tests/e2e_sales_lifecycle.test.mjs`):** Passed end-to-end (qualification, Spanish consent capture, multilingual human escalation, D1 Native CRM ingestion, round-robin rep assignment, sales activity, follow-up task, HMAC-signed webhook execution, and consent withdrawal PII redaction).
+- **Live Staging WebSocket + Workers AI (`scripts/verify_e2e_lifecycle_staging.mjs`):** Blocked at WebSocket DO initialization (`HTTP 500` / `1101`) by the exhausted account-wide Cloudflare Durable Objects Free Tier daily quota (`Exceeded allowed rows read in Durable Objects free tier.`). No mocked model responses were used to claim live acceptance.
 
 ---
 
-## 4. Priority 3 & 4 — Sales Automation & End-to-End Sales Lifecycle
-- **Automation Execution Visibility (`src/server.ts`, `src/automation.ts`, `src/crm/data.ts`):**
-  - Updated `ChatAgent` DO-to-D1 sync so every qualified lead (`score >= 70`), `human_handover_alert`, or `appointment_request` records an explicit execution state in `crm_automation_executions` (`executed` / `failed` when webhook is configured with HMAC-SHA256 signing, or `cancelled` when no webhook URL is configured for the tenant).
-- **Verified E2E Lifecycle (`tests/e2e_sales_lifecycle.test.mjs`):**
-  - Verified the full pipeline end-to-end: customer inquiry → qualification → multilingual Spanish consented contact capture → multilingual human handover → D1 Native CRM (`processLeadEvent`) → round-robin rep assignment → urgent priority → sales activity → auto-created follow-up task → HMAC-signed webhook dispatch (`executed`) → consent withdrawal PII redaction (`[Consent Withdrawn]`).
-- **External Blocker Observed on Live Cloudflare Durable Objects Free Tier:**
-  - During live staging WebSocket testing (`scripts/verify_e2e_lifecycle_staging.mjs`), `wrangler tail` captured: `SqlError: SQL query failed: Exceeded allowed rows read in Durable Objects free tier.` when instantiating `ChatAgent` (`_ensureSchema`).
-  - Live Workers AI inference and WebSocket Durable Object execution on Cloudflare require upgrading the Cloudflare account (`79035b9e8ef2ec2993eec4c5dd11c62d`) from the Durable Objects Free Tier (or waiting for the daily DO SQLite rows-read quota reset).
+## 4. Section 3 & 4 — Production Authentication & Email Delivery
+- **Bootstrap Security:** `POST /api/admin/setup-owner` strictly requires `auth.authorized` or `ADMIN_TOKEN` even when `ownerCount === 0` (verified `401` on live staging and production).
+- **Owner Provisioning Instructions (Zero Credential Exposure):**
+  1. Open `https://ai-super-sales-agent-x-production.city-science-academy-digital-campus.workers.dev/admin`.
+  2. Select the **First Setup** tab.
+  3. Enter your chosen owner display name, email, password, and the rotated server key stored locally in `.production_admin_token`.
+- **Email Delivery Status:** Confirmed no approved SMTP/email delivery provider is bound to the Worker. `POST /api/crm/forgot-password` never leaks `resetToken` and returns a uniform message directing users to their administrator; administrators issue out-of-band one-time recovery links via authenticated `POST /api/crm/users/:userId/reset-link`.
 
 ---
 
-## 5. Priority 5 — Ten-Tenant Configuration Audit
-- **Why Only 4 of 10 Production Businesses Are Active:**
-  - Inspected all 10 records in `ai-sales-registry-production` via `GET /api/admin/businesses`:
-    - `4` are `active` (`qa-prod-crm-a/b-mx1pou0l`, `qa-prod-crm-a/b-mx1kwhba`).
-    - `6` are intentionally `paused` from prior hardening/smoke verification (`qa-prod-hardening-883882`, `qa-prod-hardening-400044`, `qa-prod-hardening-265094`, `qa-prod-fix-244522`, `qa-prod-smoke-160071`, `qa-prod-smoke-102616`). Per directive, intentionally paused businesses were left untouched.
-  - All 10 canonical industry businesses (`prod-realty-0696` through `prod-hospitality-0696`) were verified active on staging via `tests/test_canonical_10_live.mjs` (`10/10` session handshakes + Control Center pause/reactivate).
+## 5. Section 5 & 6 — Automation, Monitoring & Regression Evidence
+- **Automation & Monitoring:** Outbound webhooks use HMAC-SHA256 signing (`X-Signature-SHA256`), `X-Idempotency-Key`, 2-attempt retry on 5xx/429, and explicit execution state tracking (`executed`, `failed`, `cancelled`) in `crm_automation_executions`. `GET /api/admin/overview`, `GET /api/admin/ai-usage`, and `GET /api/admin/audit-logs` provide operational and cost telemetry.
+- **Production Tenant Audit:** All `10` businesses in `ai-sales-registry-production` remain intact (`4` `active` QA CRM tenants; `6` intentionally `paused` QA hardening/smoke tenants left untouched).
+- **Test & Verification Results:**
+  - `npm test`: **111/111 passed** (0 failed)
+  - `npm run test:multi`: **84/84 passed** (0 failed)
+  - `npm run lint`: **0 errors** (38 pre-existing unused-var/expression warnings)
+  - `npm run build`: **Passed** (`index-iYUpPRPM.js`)
+  - `scripts/verify_staging_unified_auth.mjs`: **Passed** on live staging
+  - `scripts/verify_prod_safe.mjs`: **Passed** on live production (`688f4eaf-8f75-4c89-9905-84415e9a9951`)
 
 ---
 
-## 6. Priority 6 & 7 — Verification Evidence
-| Check / Suite | Scope | Result |
-| :--- | :--- | :--- |
-| `npm test` | Full unit, security, AI rules, CRM & E2E lifecycle suite | **111/111 passed** (0 failed) |
-| `npm run test:multi` | Multi-tenant isolation, RBAC, CRM & E2E suite | **84/84 passed** (0 failed) |
-| D1 Backup & Restore | `wrangler d1 export` + SQLite `:memory:` restore check | **Passed** (`10` businesses restored) |
-| `tests/test_canonical_10_live.mjs` | Live staging 10 canonical industry tenants + suspend/reactivate | **Passed (10/10)** |
-| `scripts/verify_prod_safe.mjs` | Live production bundle (`index-iYUpPRPM.js`), `setup-owner` `401`, `forgot-password` no leak, `/api/crm/me` `401`, overview intact (`10` businesses, `4` active) | **Passed** |
+## 6. Section 7 — Closure Status Matrix
+1. **Engineering implementation complete:** **YES** — All authentication, RBAC, invitations, AI memory/multilingual/escalation, automation tracking, DO SQLite optimizations, backup/restore verification, lint, build, and 195 automated tests (`111` unit/integration + `84` multi-tenant) are complete and deployed to production (`688f4eaf-8f75-4c89-9905-84415e9a9951`).
+2. **Live production acceptance complete:** **PARTIAL (Blocked by External Dependencies)** — Live production auth gates, fail-closed checks, bundle serving, D1 backup/restore, and 10-business registry state are verified live. Live WebSocket + Workers AI acceptance is blocked by Cloudflare DO Free Tier daily row-read quota exhaustion, and authenticated production owner RBAC acceptance awaits owner account provisioning via `/admin`.
+3. **Commercial launch readiness complete:** **PENDING OWNER ACTIONS** — Requires:
+   - Upgrading Cloudflare account `79035b9e8ef2ec2993eec4c5dd11c62d` to **Workers Paid (\$5/month)** for 25B DO row reads/month, then running `node scripts/verify_e2e_lifecycle_staging.mjs` against live Workers AI.
+   - Owner provisioning the production `platform_owner` account via `/admin` **First Setup** using `.production_admin_token`.
+   - Binding an approved email/SMTP provider (if self-service password reset emails are desired) and configuring production Activepieces webhook URLs per tenant.
