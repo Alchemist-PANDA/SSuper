@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { BusinessConfig } from "./config/businessConfig";
-import { resolveTenantSessionEndpoint } from "./runtimeConfig";
+import { resolveTenantAliasFromPath, resolveTenantSessionEndpoint } from "./runtimeConfig";
 import {
   ArrowClockwise,
   Check,
@@ -244,7 +244,7 @@ function PlatformHomepage() {
             </h2>
             <p style={{ fontSize: "14px", lineHeight: 1.6, color: "#94a3b8", margin: 0 }}>
               Every onboarded business operates at its own dedicated assistant link (
-              <code style={{ color: "#7dd3fc" }}>/b/&lt;business-slug&gt;</code>) with isolated
+              <code style={{ color: "#7dd3fc" }}>/&lt;business-url&gt;</code>) with isolated
               sessions and branding.
             </p>
           </div>
@@ -300,7 +300,7 @@ function PlatformHomepage() {
         }}
       >
         <span>AI-10-Sales Platform</span>
-        <span>Authorized business link required for customer chat (/b/:slug)</span>
+        <span>Authorized business link required for customer chat (/&lt;business-url&gt;)</span>
       </footer>
     </div>
   );
@@ -330,14 +330,28 @@ function CustomerApp() {
       });
       if (!response.ok) {
         if (response.status === 404) {
-          throw new Error("Business not found. Please check your /b/:slug link.");
+          throw new Error("Business not found. Please check your public business link.");
         }
         if (response.status === 503 || response.status === 403) {
           throw new Error("Assistant unavailable. This business assistant is currently paused.");
         }
         throw new Error(`Could not open the conversation (${response.status}).`);
       }
-      setSession(await response.json());
+      const sessionData = (await response.json()) as VisitorSessionData & {
+        canonicalPublicUrl?: string;
+      };
+      if (
+        sessionData.canonicalPublicUrl &&
+        !window.location.pathname.startsWith("/b/") &&
+        window.location.pathname !== `/${sessionData.canonicalPublicUrl}`
+      ) {
+        window.history.replaceState(
+          null,
+          "",
+          `/${sessionData.canonicalPublicUrl}${window.location.search}`,
+        );
+      }
+      setSession(sessionData);
     } catch (cause) {
       setSessionError(
         cause instanceof Error ? cause.message : "Could not establish a secure session.",
@@ -438,8 +452,8 @@ function SalesChatScreen({
   const busy = status === "submitted" || status === "streaming";
 
   const chatEndpoint = (() => {
-    const match = window.location.pathname.match(/^\/b\/([^/]+)/);
-    if (match?.[1]) return `/api/b/${encodeURIComponent(match[1])}/chat`;
+    const alias = resolveTenantAliasFromPath(window.location.pathname);
+    if (alias) return `/api/b/${encodeURIComponent(alias)}/chat`;
     const parts = session.sessionId.split("~");
     const bizId = parts.length === 4 ? parts[1] : "default";
     return `/api/b/${encodeURIComponent(bizId)}/chat`;

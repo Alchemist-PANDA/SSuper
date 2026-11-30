@@ -147,6 +147,42 @@ export const adminApi = {
     );
   },
 
+  getPlatformInfo(): Promise<{ publicOrigin: string; hostname: string }> {
+    return adminFetch<{ publicOrigin: string; hostname: string }>("/api/admin/platform-info");
+  },
+
+  checkUrlAvailability(
+    url: string,
+    excludeBusinessId?: string,
+  ): Promise<{
+    available: boolean;
+    normalized: string;
+    status: "available" | "taken" | "reserved" | "invalid_format" | "empty";
+    message: string;
+    isCurrentBusiness?: boolean;
+    publicOrigin: string;
+    previewUrl: string;
+  }> {
+    const params = new URLSearchParams({ url });
+    if (excludeBusinessId) params.set("excludeBusinessId", excludeBusinessId);
+    return adminFetch(`/api/admin/url-availability?${params.toString()}`);
+  },
+
+  updatePublicUrl(
+    idOrSlug: string,
+    publicUrl: string,
+  ): Promise<{
+    business: BusinessSummary;
+    previousUrl: string;
+    newUrl: string;
+    previousUrls: string[];
+  }> {
+    return adminFetch(`/api/admin/businesses/${idOrSlug}/public-url`, {
+      method: "PATCH",
+      body: JSON.stringify({ publicUrl }),
+    });
+  },
+
   createBusiness(
     input: CreateBusinessInput,
   ): Promise<{ business: BusinessSummary; config: TenantConfig }> {

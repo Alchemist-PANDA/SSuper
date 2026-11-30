@@ -1125,9 +1125,14 @@ export default {
     // Embeddable website chat launcher script: GET /embed/:slug.js
     const embedMatch = url.pathname.match(/^\/embed\/([a-z0-9-]+)\.js$/);
     if (embedMatch && request.method === "GET") {
-      const slug = embedMatch[1];
+      const requestedAlias = embedMatch[1];
+      let canonicalAlias = requestedAlias;
+      if (env.DB) {
+        const biz = await getRegistry(env).getBusiness(requestedAlias).catch(() => null);
+        if (biz?.publicUrl) canonicalAlias = biz.publicUrl;
+      }
       const origin = url.origin;
-      const widgetJs = `(function(){if(window.__ai10SalesWidgetLoaded)return;window.__ai10SalesWidgetLoaded=true;var s="${slug}",o="${origin}",open=false;var btn=document.createElement("button");btn.setAttribute("aria-label","Open AI Sales Assistant");btn.style.cssText="position:fixed;bottom:20px;right:20px;z-index:2147483000;width:56px;height:56px;border-radius:9999px;border:none;background:linear-gradient(135deg,#0ea5e9,#4f46e5);color:#fff;font-size:24px;cursor:pointer;box-shadow:0 10px 25px rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:center;";btn.innerHTML="💬";var box=document.createElement("div");box.style.cssText="position:fixed;bottom:88px;right:20px;z-index:2147483000;width:min(400px,calc(100vw - 32px));height:min(620px,calc(100vh - 110px));border-radius:18px;overflow:hidden;box-shadow:0 20px 50px rgba(15,23,42,0.45);border:1px solid rgba(148,163,184,0.25);display:none;background:#020617;";var iframe=document.createElement("iframe");iframe.src=o+"/b/"+encodeURIComponent(s)+"?embed=1";iframe.style.cssText="width:100%;height:100%;border:0;";iframe.allow="microphone";box.appendChild(iframe);btn.onclick=function(){open=!open;box.style.display=open?"block":"none";btn.innerHTML=open?"✕":"💬";};document.body.appendChild(box);document.body.appendChild(btn);})();`;
+      const widgetJs = `(function(){if(window.__ai10SalesWidgetLoaded)return;window.__ai10SalesWidgetLoaded=true;var s="${canonicalAlias}",o="${origin}",open=false;var btn=document.createElement("button");btn.setAttribute("aria-label","Open AI Sales Assistant");btn.style.cssText="position:fixed;bottom:20px;right:20px;z-index:2147483000;width:56px;height:56px;border-radius:9999px;border:none;background:linear-gradient(135deg,#0ea5e9,#4f46e5);color:#fff;font-size:24px;cursor:pointer;box-shadow:0 10px 25px rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:center;";btn.innerHTML="💬";var box=document.createElement("div");box.style.cssText="position:fixed;bottom:88px;right:20px;z-index:2147483000;width:min(400px,calc(100vw - 32px));height:min(620px,calc(100vh - 110px));border-radius:18px;overflow:hidden;box-shadow:0 20px 50px rgba(15,23,42,0.45);border:1px solid rgba(148,163,184,0.25);display:none;background:#020617;";var iframe=document.createElement("iframe");iframe.src=o+"/"+encodeURIComponent(s)+"?embed=1";iframe.style.cssText="width:100%;height:100%;border:0;";iframe.allow="microphone";box.appendChild(iframe);btn.onclick=function(){open=!open;box.style.display=open?"block":"none";btn.innerHTML=open?"✕":"💬";};document.body.appendChild(box);document.body.appendChild(btn);})();`;
       return new Response(widgetJs, {
         headers: {
           ...corsHeaders,
@@ -1423,6 +1428,32 @@ export default {
         return Response.json(Object.values(BUSINESS_TEMPLATES), { headers: corsHeaders });
       }
 
+      // GET /api/admin/platform-info
+      if (url.pathname === "/api/admin/platform-info" && request.method === "GET") {
+        return Response.json(
+          {
+            publicOrigin: url.origin,
+            hostname: url.hostname,
+          },
+          { headers: corsHeaders },
+        );
+      }
+
+      // GET /api/admin/url-availability?url=<alias>&excludeBusinessId=<id>
+      if (url.pathname === "/api/admin/url-availability" && request.method === "GET") {
+        const candidate = url.searchParams.get("url") || "";
+        const excludeBusinessId = url.searchParams.get("excludeBusinessId") || undefined;
+        const result = await registry.checkPublicUrlAvailability(candidate, excludeBusinessId);
+        return Response.json(
+          {
+            ...result,
+            publicOrigin: url.origin,
+            previewUrl: result.normalized ? `${url.origin}/${result.normalized}` : url.origin,
+          },
+          { headers: corsHeaders },
+        );
+      }
+
       // GET /api/admin/businesses: List all businesses
       if (url.pathname === "/api/admin/businesses" && request.method === "GET") {
         const status = url.searchParams.get("status") || undefined;
@@ -1477,7 +1508,9 @@ export default {
           return Response.json({ ...created, adminUser, invitation }, { status: 201, headers: corsHeaders });
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Failed to create business";
-          return Response.json({ error: msg }, { status: 400, headers: corsHeaders });
+          const statusCode =
+            msg.includes("already exists") || msg.includes("already taken") ? 409 : 400;
+          return Response.json({ error: msg }, { status: statusCode, headers: corsHeaders });
         }
       }
 
@@ -1692,6 +1725,33 @@ export default {
           const coord = await getAgentByName(env.ChatAgent, `crm~${biz.id}`);
           await coord.retryCRM();
           return Response.json(await coord.crmMetrics(), { headers: corsHeaders });
+        }
+
+        // PATCH /api/admin/businesses/:idOrSlug/public-url
+        if (subPath === "/public-url" && request.method === "PATCH") {
+          try {
+            const body = (await request.json()) as { publicUrl?: string };
+            if (!body.publicUrl || typeof body.publicUrl !== "string") {
+              return Response.json(
+                { error: "publicUrl is required" },
+                { status: 400, headers: corsHeaders },
+              );
+            }
+            const actor =
+              request.headers.get("Cf-Access-Authenticated-User-Email") || auth.actor || "admin";
+            const ipAddress = request.headers.get("CF-Connecting-IP") || undefined;
+            const updated = await registry.updatePublicUrl(
+              idOrSlug,
+              body.publicUrl,
+              actor,
+              ipAddress,
+            );
+            return Response.json(updated, { headers: corsHeaders });
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : "Failed to update public URL";
+            const statusCode = msg.includes("already taken") ? 409 : msg.includes("not found") ? 404 : 400;
+            return Response.json({ error: msg }, { status: statusCode, headers: corsHeaders });
+          }
         }
 
         // POST /api/admin/businesses/:idOrSlug/test-crm (Non-destructive connection test)
@@ -2122,6 +2182,8 @@ export default {
         JSON.stringify({
           business: businessConfig,
           businessSummary,
+          canonicalPublicUrl:
+            (businessSummary as { publicUrl?: string }).publicUrl || businessSummary.slug,
           sessionId,
           sessionToken: token,
           isReturning,

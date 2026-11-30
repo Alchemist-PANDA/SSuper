@@ -10,6 +10,7 @@ import {
   UpdateBusinessConfigSchema,
 } from "./types/tenant";
 import { BUSINESS_TEMPLATES } from "./config/templates";
+import { validatePublicUrlAlias } from "./url_aliases";
 
 export interface D1PreparedStatementLike {
   bind(...values: unknown[]): {
@@ -32,15 +33,23 @@ export const D1_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS businesses (
   id TEXT PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE,
+  public_url TEXT,
   name TEXT NOT NULL,
   category TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
   timezone TEXT NOT NULL DEFAULT 'UTC',
   current_version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS business_url_aliases (
+  alias TEXT PRIMARY KEY,
+  business_id TEXT NOT NULL,
+  is_canonical INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_business_url_aliases_biz ON business_url_aliases(business_id, is_canonical);
 CREATE TABLE IF NOT EXISTS business_configs (
   business_id TEXT PRIMARY KEY,
   version INTEGER NOT NULL DEFAULT 1,
@@ -149,6 +158,11 @@ export class TenantRegistry {
           for (const stmt of statements) {
             await this.db!.prepare(stmt).run();
           }
+          try {
+            await this.db!.prepare("ALTER TABLE businesses ADD COLUMN public_url TEXT").run();
+          } catch {
+            // Column already exists
+          }
         } catch (e) {
           console.error("ensureSchema failed:", e);
         }
@@ -166,11 +180,15 @@ export class TenantRegistry {
     if (!this.db) return "active";
     await this.ensureSchema();
     const row = await this.db
-      .prepare("SELECT id, slug, status FROM businesses WHERE id = ? OR slug = ? LIMIT 1")
-      .bind(idOrSlug, idOrSlug)
+      .prepare("SELECT id, slug, status FROM businesses WHERE id = ? OR slug = ? OR public_url = ? LIMIT 1")
+      .bind(idOrSlug, idOrSlug, idOrSlug)
       .first<{ id: string; slug: string; status: BusinessStatus }>();
-    if (!row) return null;
-    return row.status;
+    if (row) return row.status;
+    const aliasRow = await this.db
+      .prepare("SELECT b.status FROM business_url_aliases a JOIN businesses b ON b.id = a.business_id WHERE a.alias = ? LIMIT 1")
+      .bind(idOrSlug)
+      .first<{ status: BusinessStatus }>();
+    return aliasRow ? aliasRow.status : null;
   }
 
   /**
@@ -198,10 +216,12 @@ export class TenantRegistry {
     const config = await this.getBusinessConfig(business.id);
     if (!config) return null;
 
-    // Cache under both ID and slug
+    // Cache under ID, slug, publicUrl, and requested alias
     const entry = { summary: business, config, cachedAt: now };
     this.cache.set(business.id, entry);
     this.cache.set(business.slug, entry);
+    if (business.publicUrl) this.cache.set(business.publicUrl, entry);
+    this.cache.set(idOrSlug, entry);
 
     return { summary: business, config };
   }
@@ -214,16 +234,16 @@ export class TenantRegistry {
     if (cached) {
       this.cache.delete(cached.summary.id);
       this.cache.delete(cached.summary.slug);
-    } else {
-      this.cache.delete(idOrSlug);
+      if (cached.summary.publicUrl) this.cache.delete(cached.summary.publicUrl);
     }
+    this.cache.delete(idOrSlug);
   }
 
   async listBusinesses(filter?: { status?: string; search?: string }): Promise<BusinessSummary[]> {
     if (!this.db) return [];
     await this.ensureSchema();
     let query =
-      "SELECT id, slug, name, category, status, timezone, current_version AS currentVersion, created_at AS createdAt, updated_at AS updatedAt FROM businesses";
+      "SELECT id, slug, COALESCE(NULLIF(public_url, ''), slug) AS publicUrl, name, category, status, timezone, current_version AS currentVersion, created_at AS createdAt, updated_at AS updatedAt FROM businesses";
     const clauses: string[] = [];
     const params: unknown[] = [];
 
@@ -232,9 +252,9 @@ export class TenantRegistry {
       params.push(filter.status);
     }
     if (filter?.search) {
-      clauses.push("(name LIKE ? OR slug LIKE ? OR category LIKE ?)");
+      clauses.push("(name LIKE ? OR slug LIKE ? OR public_url LIKE ? OR category LIKE ?)");
       const term = `%${filter.search}%`;
-      params.push(term, term, term);
+      params.push(term, term, term, term);
     }
 
     if (clauses.length > 0) {
@@ -247,15 +267,45 @@ export class TenantRegistry {
     return results || [];
   }
 
+  async getPreviousUrls(businessId: string): Promise<string[]> {
+    if (!this.db) return [];
+    await this.ensureSchema();
+    const { results } = await this.db
+      .prepare(
+        "SELECT alias FROM business_url_aliases WHERE business_id = ? AND is_canonical = 0 ORDER BY updated_at DESC",
+      )
+      .bind(businessId)
+      .all<{ alias: string }>();
+    return (results || []).map((r) => r.alias);
+  }
+
   async getBusiness(idOrSlug: string): Promise<BusinessSummary | null> {
     if (!this.db) return null;
     await this.ensureSchema();
-    const stmt = this.db
+    let biz = await this.db
       .prepare(
-        "SELECT id, slug, name, category, status, timezone, current_version AS currentVersion, created_at AS createdAt, updated_at AS updatedAt FROM businesses WHERE id = ? OR slug = ? LIMIT 1",
+        "SELECT id, slug, COALESCE(NULLIF(public_url, ''), slug) AS publicUrl, name, category, status, timezone, current_version AS currentVersion, created_at AS createdAt, updated_at AS updatedAt FROM businesses WHERE id = ? OR slug = ? OR public_url = ? LIMIT 1",
       )
-      .bind(idOrSlug, idOrSlug);
-    return await stmt.first<BusinessSummary>();
+      .bind(idOrSlug, idOrSlug, idOrSlug)
+      .first<BusinessSummary>();
+    if (!biz) {
+      const aliasRow = await this.db
+        .prepare("SELECT business_id FROM business_url_aliases WHERE alias = ? LIMIT 1")
+        .bind(idOrSlug)
+        .first<{ business_id: string }>();
+      if (aliasRow?.business_id) {
+        biz = await this.db
+          .prepare(
+            "SELECT id, slug, COALESCE(NULLIF(public_url, ''), slug) AS publicUrl, name, category, status, timezone, current_version AS currentVersion, created_at AS createdAt, updated_at AS updatedAt FROM businesses WHERE id = ? LIMIT 1",
+          )
+          .bind(aliasRow.business_id)
+          .first<BusinessSummary>();
+      }
+    }
+    if (biz) {
+      biz.previousUrls = await this.getPreviousUrls(biz.id);
+    }
+    return biz || null;
   }
 
   async getBusinessConfig(idOrSlug: string): Promise<TenantConfig | null> {
@@ -272,6 +322,90 @@ export class TenantRegistry {
     return this.deserializeConfig(biz.id, row, biz.name);
   }
 
+  async checkPublicUrlAvailability(
+    rawAlias: string,
+    excludeBusinessId?: string,
+  ): Promise<{
+    available: boolean;
+    normalized: string;
+    status: "available" | "taken" | "reserved" | "invalid_format" | "empty";
+    message: string;
+    isCurrentBusiness?: boolean;
+  }> {
+    const validation = validatePublicUrlAlias(rawAlias);
+    if (!validation.valid) {
+      return {
+        available: false,
+        normalized: validation.normalized,
+        status: validation.reason,
+        message: validation.message || "Invalid public URL name.",
+      };
+    }
+
+    if (!this.db) {
+      return {
+        available: true,
+        normalized: validation.normalized,
+        status: "available",
+        message: "URL is available.",
+      };
+    }
+
+    await this.ensureSchema();
+    const aliasRow = await this.db
+      .prepare("SELECT business_id FROM business_url_aliases WHERE alias = ? LIMIT 1")
+      .bind(validation.normalized)
+      .first<{ business_id: string }>();
+
+    if (aliasRow) {
+      if (excludeBusinessId && aliasRow.business_id === excludeBusinessId) {
+        return {
+          available: true,
+          normalized: validation.normalized,
+          status: "available",
+          message: "This URL is already assigned to this business.",
+          isCurrentBusiness: true,
+        };
+      }
+      return {
+        available: false,
+        normalized: validation.normalized,
+        status: "taken",
+        message: "URL already taken by another business.",
+      };
+    }
+
+    const bizRow = await this.db
+      .prepare("SELECT id FROM businesses WHERE slug = ? OR public_url = ? LIMIT 1")
+      .bind(validation.normalized, validation.normalized)
+      .first<{ id: string }>();
+
+    if (bizRow) {
+      if (excludeBusinessId && bizRow.id === excludeBusinessId) {
+        return {
+          available: true,
+          normalized: validation.normalized,
+          status: "available",
+          message: "This URL is already assigned to this business.",
+          isCurrentBusiness: true,
+        };
+      }
+      return {
+        available: false,
+        normalized: validation.normalized,
+        status: "taken",
+        message: "URL already taken by another business.",
+      };
+    }
+
+    return {
+      available: true,
+      normalized: validation.normalized,
+      status: "available",
+      message: "URL available.",
+    };
+  }
+
   async createBusiness(
     rawInput: CreateBusinessInput,
     actor = "system",
@@ -280,12 +414,33 @@ export class TenantRegistry {
     if (!this.db) throw new Error("Database not connected");
     await this.ensureSchema();
 
-    const existingSlug = await this.getBusiness(input.slug);
-    if (existingSlug) {
-      throw new Error(`A business with slug "${input.slug}" already exists`);
+    const businessId = `biz_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const targetRawUrl = input.publicUrl || input.slug || "";
+
+    if (input.slug) {
+      const existingSlug = await this.getBusiness(input.slug);
+      if (existingSlug) {
+        throw new Error(`A business with slug "${input.slug}" already exists`);
+      }
     }
 
-    const businessId = `biz_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const urlCheck = await this.checkPublicUrlAvailability(targetRawUrl);
+    if (!urlCheck.available) {
+      throw new Error(urlCheck.message);
+    }
+    const targetPublicUrl = urlCheck.normalized;
+
+    let internalSlug = input.slug || targetPublicUrl;
+    if (!input.slug) {
+      const existingInternal = await this.db
+        .prepare("SELECT id FROM businesses WHERE slug = ? LIMIT 1")
+        .bind(internalSlug)
+        .first<{ id: string }>();
+      if (existingInternal) {
+        internalSlug = `${targetPublicUrl.slice(0, 56)}-${businessId.slice(-4)}`;
+      }
+    }
+
     const now = new Date().toISOString();
     const template =
       input.templateId && BUSINESS_TEMPLATES[input.templateId]
@@ -320,14 +475,35 @@ export class TenantRegistry {
       limits: template.config.limits,
     };
 
-    // Insert business
-    await this.db
-      .prepare(`
-      INSERT INTO businesses (id, slug, name, category, status, timezone, current_version, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'active', 'UTC', 1, ?, ?)
-    `)
-      .bind(businessId, input.slug, input.name, input.category, now, now)
-      .run();
+    // Atomically claim the public URL alias first (PRIMARY KEY prevents simultaneous race)
+    try {
+      await this.db
+        .prepare(
+          "INSERT INTO business_url_aliases (alias, business_id, is_canonical, created_at, updated_at) VALUES (?, ?, 1, ?, ?)",
+        )
+        .bind(targetPublicUrl, businessId, now, now)
+        .run();
+    } catch {
+      throw new Error(`Public URL "${targetPublicUrl}" is already taken`);
+    }
+
+    try {
+      // Insert business
+      await this.db
+        .prepare(`
+        INSERT INTO businesses (id, slug, public_url, name, category, status, timezone, current_version, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'active', 'UTC', 1, ?, ?)
+      `)
+        .bind(businessId, internalSlug, targetPublicUrl, input.name, input.category, now, now)
+        .run();
+    } catch (err) {
+      await this.db
+        .prepare("DELETE FROM business_url_aliases WHERE alias = ? AND business_id = ?")
+        .bind(targetPublicUrl, businessId)
+        .run()
+        .catch(() => {});
+      throw err;
+    }
 
     // Insert config
     await this.insertConfigRow(businessId, 1, initialConfig, now);
@@ -343,7 +519,8 @@ export class TenantRegistry {
       action: "business.create",
       details: {
         name: input.name,
-        slug: input.slug,
+        slug: internalSlug,
+        publicUrl: targetPublicUrl,
         category: input.category,
         template: template.id,
       },
@@ -352,7 +529,9 @@ export class TenantRegistry {
 
     const summary: BusinessSummary = {
       id: businessId,
-      slug: input.slug,
+      slug: internalSlug,
+      publicUrl: targetPublicUrl,
+      previousUrls: [],
       name: input.name,
       category: input.category,
       status: "active",
@@ -363,9 +542,112 @@ export class TenantRegistry {
     };
 
     this.cache.set(businessId, { summary, config: initialConfig, cachedAt: Date.now() });
-    this.cache.set(input.slug, { summary, config: initialConfig, cachedAt: Date.now() });
+    this.cache.set(internalSlug, { summary, config: initialConfig, cachedAt: Date.now() });
+    this.cache.set(targetPublicUrl, { summary, config: initialConfig, cachedAt: Date.now() });
 
     return { business: summary, config: initialConfig };
+  }
+
+  async updatePublicUrl(
+    idOrSlug: string,
+    newRawAlias: string,
+    actor = "admin",
+    ipAddress?: string,
+  ): Promise<{ business: BusinessSummary; previousUrl: string; newUrl: string; previousUrls: string[] }> {
+    if (!this.db) throw new Error("Database not connected");
+    await this.ensureSchema();
+
+    const biz = await this.getBusiness(idOrSlug);
+    if (!biz) throw new Error(`Business "${idOrSlug}" not found`);
+
+    const check = await this.checkPublicUrlAvailability(newRawAlias, biz.id);
+    if (!check.available) {
+      throw new Error(check.message);
+    }
+
+    const newUrl = check.normalized;
+    const previousUrl = biz.publicUrl || biz.slug;
+    const now = new Date().toISOString();
+
+    if (newUrl === previousUrl) {
+      const previousUrls = await this.getPreviousUrls(biz.id);
+      return { business: biz, previousUrl, newUrl, previousUrls };
+    }
+
+    // Ensure previous canonical alias is preserved in business_url_aliases as non-canonical
+    await this.db
+      .prepare(
+        "INSERT OR IGNORE INTO business_url_aliases (alias, business_id, is_canonical, created_at, updated_at) VALUES (?, ?, 0, ?, ?)",
+      )
+      .bind(previousUrl, biz.id, now, now)
+      .run();
+
+    // Check if this business already owns the target alias (reverting to a previous alias)
+    const ownedAlias = await this.db
+      .prepare("SELECT business_id FROM business_url_aliases WHERE alias = ? LIMIT 1")
+      .bind(newUrl)
+      .first<{ business_id: string }>();
+
+    if (ownedAlias) {
+      if (ownedAlias.business_id !== biz.id) {
+        throw new Error(`Public URL "${newUrl}" is already taken`);
+      }
+      await this.db
+        .prepare("UPDATE business_url_aliases SET is_canonical = 0, updated_at = ? WHERE business_id = ?")
+        .bind(now, biz.id)
+        .run();
+      await this.db
+        .prepare("UPDATE business_url_aliases SET is_canonical = 1, updated_at = ? WHERE alias = ? AND business_id = ?")
+        .bind(now, newUrl, biz.id)
+        .run();
+    } else {
+      // Atomically claim the new alias first
+      try {
+        await this.db
+          .prepare(
+            "INSERT INTO business_url_aliases (alias, business_id, is_canonical, created_at, updated_at) VALUES (?, ?, 1, ?, ?)",
+          )
+          .bind(newUrl, biz.id, now, now)
+          .run();
+      } catch {
+        throw new Error(`Public URL "${newUrl}" is already taken`);
+      }
+      await this.db
+        .prepare("UPDATE business_url_aliases SET is_canonical = 0, updated_at = ? WHERE business_id = ? AND alias != ?")
+        .bind(now, biz.id, newUrl)
+        .run();
+    }
+
+    await this.db
+      .prepare("UPDATE businesses SET public_url = ?, updated_at = ? WHERE id = ?")
+      .bind(newUrl, now, biz.id)
+      .run();
+
+    this.invalidateCache(biz.id);
+    this.invalidateCache(biz.slug);
+    this.invalidateCache(previousUrl);
+    this.invalidateCache(newUrl);
+
+    await this.logAudit({
+      id: crypto.randomUUID(),
+      businessId: biz.id,
+      actor,
+      action: "business.public_url_updated",
+      details: {
+        previousUrl,
+        newUrl,
+      },
+      ipAddress,
+      createdAt: now,
+    });
+
+    const updated = (await this.getBusiness(biz.id))!;
+    return {
+      business: updated,
+      previousUrl,
+      newUrl,
+      previousUrls: updated.previousUrls || [],
+    };
   }
 
   async updateBusinessConfig(

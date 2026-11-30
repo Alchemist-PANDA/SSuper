@@ -3,6 +3,8 @@ import { useForm } from "react-hook-form";
 import { adminApi } from "./api";
 import { BUSINESS_TEMPLATES, type BusinessTemplate } from "../config/templates";
 import type { BusinessSummary, CreateBusinessInput } from "../types/tenant";
+import { suggestPublicUrlAlias } from "../url_aliases";
+import { PublicUrlField, type UrlAvailabilityState } from "./PublicUrlField";
 import {
   CheckCircle,
   X,
@@ -12,6 +14,8 @@ import {
   Database,
   ShieldCheck,
   Check,
+  LinkSimple,
+  ArrowSquareOut,
 } from "@phosphor-icons/react";
 
 interface OnboardingWizardProps {
@@ -31,6 +35,18 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
   const [maxConcurrency, setMaxConcurrency] = useState(5);
   const [aiCallsPerDay, setAiCallsPerDay] = useState(1000);
   const [fallbackEnabled, setFallbackEnabled] = useState(true);
+  const [platformOrigin, setPlatformOrigin] = useState<string>(() =>
+    typeof window !== "undefined" ? window.location.origin : "",
+  );
+  const [publicUrl, setPublicUrl] = useState<string>("");
+  const [publicUrlTouched, setPublicUrlTouched] = useState(false);
+  const [urlAvailability, setUrlAvailability] = useState<UrlAvailabilityState>({
+    available: false,
+    checking: false,
+    normalized: "",
+    status: "empty",
+    message: "Enter a custom public URL name.",
+  });
   const [createdBizResult, setCreatedBizResult] = useState<{
     business: BusinessSummary;
     inviteUrl?: string;
@@ -71,12 +87,18 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
   const watchedSlug = watch("slug");
   const watchedSheetId = watch("googleSheetId");
 
-  // Load templates on mount
+  // Load templates & platform hostname on mount
   useEffect(() => {
     adminApi
       .getTemplates()
       .then((tpls) => {
         if (tpls && tpls.length > 0) setTemplates(tpls);
+      })
+      .catch(() => undefined);
+    adminApi
+      .getPlatformInfo()
+      .then((info) => {
+        if (info?.publicOrigin) setPlatformOrigin(info.publicOrigin);
       })
       .catch(() => undefined);
   }, []);
@@ -102,25 +124,28 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
     }
   };
 
-  // Auto-generate slug from name
+  // Auto-suggest public URL from name until manually edited
   const handleNameChange = (val: string) => {
     setValue("name", val);
-    if (!watchedSlug || watchedSlug === watchedName.toLowerCase().replace(/[^a-z0-9]+/g, "-")) {
-      const generated = val
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "");
-      setValue("slug", generated);
+    const suggested = suggestPublicUrlAlias(val);
+    if (!publicUrlTouched) {
+      setPublicUrl(suggested);
+      setValue("slug", suggested);
     }
   };
 
   const onSubmit = async (data: CreateBusinessInput) => {
+    if (urlAvailability.checking || !urlAvailability.available) {
+      setError(urlAvailability.message || "Please choose an available, valid public URL.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
+      const targetUrl = urlAvailability.normalized || publicUrl.trim().toLowerCase();
       const payload = {
         name: data.name.trim(),
-        slug: data.slug.trim().toLowerCase(),
+        publicUrl: targetUrl,
         category: data.category || "generic",
         templateId: selectedTemplateId,
         identity: { ...data.identity, name: data.name },
@@ -215,42 +240,49 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
           {step === 1 && (
             <div className="space-y-4">
               <h4 className="text-sm font-semibold text-white">
-                Step 1 — Business Identity & Public URL
+                Step 1 — Business Identity &amp; Public URL
               </h4>
-              <p className="text-xs text-slate-400">
-                Specify the business name and its unique public slug. This creates the public chat
-                URL:{" "}
-                <code className="text-indigo-400 font-mono">/b/{watchedSlug || "your-slug"}</code>
-              </p>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Business Name *
-                  </label>
-                  <input
-                    type="text"
-                    value={watchedName}
-                    onChange={(e) => handleNameChange(e.target.value)}
-                    placeholder="e.g. Horizon Real Estate"
-                    className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                  />
-                  {errors.name && (
-                    <span className="text-[11px] text-red-400">{errors.name.message}</span>
-                  )}
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Business Name *
+                </label>
+                <input
+                  type="text"
+                  value={watchedName}
+                  onChange={(e) => handleNameChange(e.target.value)}
+                  placeholder="e.g. Horizon Real Estate"
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+                {errors.name && (
+                  <span className="text-[11px] text-red-400">{errors.name.message}</span>
+                )}
+              </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Unique Slug (URL Handle) *
-                  </label>
-                  <input
-                    type="text"
-                    {...register("slug", { required: "Slug is required" })}
-                    placeholder="e.g. horizon-real-estate"
-                    className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm font-mono text-indigo-300 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                  />
+              <div className="rounded-2xl border border-indigo-500/30 bg-indigo-950/20 p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <LinkSimple size={16} className="text-indigo-400" />
+                  <h5 className="text-xs font-bold uppercase tracking-wider text-indigo-300">
+                    Public URL Customization
+                  </h5>
                 </div>
+                <p className="text-xs text-slate-400">
+                  Choose any available custom URL path for this business. It can be completely
+                  independent from the Business Name (for example,{" "}
+                  <code className="text-indigo-300">whatsapp</code>,{" "}
+                  <code className="text-indigo-300">consultation</code>, or{" "}
+                  <code className="text-indigo-300">admissions</code>).
+                </p>
+                <PublicUrlField
+                  value={publicUrl}
+                  onChange={(val) => {
+                    setPublicUrlTouched(true);
+                    setPublicUrl(val);
+                    setValue("slug", val);
+                  }}
+                  platformOrigin={platformOrigin}
+                  onAvailabilityChange={setUrlAvailability}
+                />
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -511,8 +543,10 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
                   <span className="font-semibold text-white">{watchedName || "Untitled"}</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-800/60">
-                  <span className="text-slate-400">Public Slug:</span>
-                  <span className="font-mono text-indigo-400">/b/{watchedSlug || "untitled"}</span>
+                  <span className="text-slate-400">Canonical Public URL:</span>
+                  <span className="font-mono text-sky-400">
+                    {platformOrigin}/{urlAvailability.normalized || publicUrl || "untitled"}
+                  </span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-800/60">
                   <span className="text-slate-400">Template Applied:</span>
@@ -539,9 +573,21 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
               </div>
 
               {createdBizResult && (
-                <div className="rounded-2xl border border-emerald-700 bg-emerald-950/40 p-4 text-xs space-y-2">
+                <div className="rounded-2xl border border-emerald-700 bg-emerald-950/40 p-4 text-xs space-y-3">
                   <div className="font-bold text-emerald-300">
                     ✓ Business Activated &amp; Admin Invitation Generated
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2">
+                    <span className="text-slate-400">Public Chat URL:</span>
+                    <a
+                      href={`/${createdBizResult.business.publicUrl || createdBizResult.business.slug}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-mono text-sky-300 hover:text-sky-200"
+                    >
+                      {platformOrigin}/{createdBizResult.business.publicUrl || createdBizResult.business.slug}
+                      <ArrowSquareOut size={13} />
+                    </a>
                   </div>
                   <p className="text-slate-300">
                     Share this one-time invitation link with the business administrator to set their password:
@@ -580,9 +626,19 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
             <button
               type="button"
               onClick={() => {
-                if (step === 1 && (!watchedName || !watchedSlug)) {
-                  setError("Please fill in Business Name and Slug to proceed.");
-                  return;
+                if (step === 1) {
+                  if (!watchedName || watchedName.trim().length < 2) {
+                    setError("Please enter a Business Name (at least 2 characters).");
+                    return;
+                  }
+                  if (urlAvailability.checking) {
+                    setError("Please wait for URL availability check to finish.");
+                    return;
+                  }
+                  if (!urlAvailability.available) {
+                    setError(urlAvailability.message || "Please enter an available, valid Public URL.");
+                    return;
+                  }
                 }
                 setError(null);
                 setStep((s) => Math.min(5, s + 1));
@@ -595,7 +651,7 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
             <button
               type="button"
               onClick={handleSubmit(onSubmit)}
-              disabled={submitting}
+              disabled={submitting || !urlAvailability.available || urlAvailability.checking}
               className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-lg shadow-emerald-500/25 transition-colors disabled:opacity-50"
             >
               <Sparkle size={15} weight="fill" />

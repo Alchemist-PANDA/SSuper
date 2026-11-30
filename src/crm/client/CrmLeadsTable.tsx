@@ -412,8 +412,8 @@ export function CrmLeadsTable({ onSelectLead }: CrmLeadsTableProps) {
                       <Funnel size={32} className="text-slate-600" />
                       <p className="font-semibold text-slate-300">No leads match your criteria</p>
                       <p className="text-xs text-slate-500">
-                        Try adjusting your search or filters, or start an AI chat on /b/:slug to
-                        generate a new qualified prospect.
+                        Try adjusting your search or filters, or start an AI chat on your public
+                        business URL to generate a new qualified prospect.
                       </p>
                     </div>
                   </td>

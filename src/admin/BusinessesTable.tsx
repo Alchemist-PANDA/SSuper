@@ -58,11 +58,13 @@ export function BusinessesTable({
     () => [
       {
         accessorKey: "name",
-        header: "Business Name & Slug",
+        header: "Business Name & Public URL",
         cell: ({ row }) => (
           <div>
             <div className="font-semibold text-white">{row.original.name}</div>
-            <div className="text-xs text-slate-400 font-mono">/b/{row.original.slug}</div>
+            <div className="text-xs text-slate-400 font-mono">
+              /{row.original.publicUrl || row.original.slug}
+            </div>
           </div>
         ),
       },
@@ -111,16 +113,31 @@ export function BusinessesTable({
       {
         id: "publicChat",
         header: "Public Chat Link",
-        cell: ({ row }) => (
-          <a
-            href={`/b/${row.original.slug}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300 hover:underline"
-          >
-            Open Chat <ArrowSquareOut size={13} />
-          </a>
-        ),
+        cell: ({ row }) => {
+          const alias = row.original.publicUrl || row.original.slug;
+          return (
+            <div className="flex items-center gap-2">
+              <a
+                href={`/${alias}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300 hover:underline"
+              >
+                Open Live Chat <ArrowSquareOut size={13} />
+              </a>
+              <button
+                type="button"
+                onClick={() =>
+                  navigator.clipboard?.writeText(`${window.location.origin}/${alias}`).catch(() => undefined)
+                }
+                title={`Copy ${window.location.origin}/${alias}`}
+                className="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+              >
+                Copy Link
+              </button>
+            </div>
+          );
+        },
       },
       {
         id: "actions",

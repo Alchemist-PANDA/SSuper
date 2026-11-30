@@ -186,7 +186,9 @@ export function CrmManagementTab({ businesses, loading, onRefresh }: CrmManageme
                 <div>
                   <div className="font-semibold text-white flex items-center gap-2">
                     <span>{biz.name}</span>
-                    <span className="font-mono text-xs text-slate-400">/b/{biz.slug}</span>
+                    <span className="font-mono text-xs text-slate-400">
+                      /{biz.publicUrl || biz.slug}
+                    </span>
                   </div>
                   <div className="text-xs text-slate-400 font-mono mt-0.5">
                     Coordinator: <span className="text-indigo-400">crm~{biz.id}</span>

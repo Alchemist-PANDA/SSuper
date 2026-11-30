@@ -6,6 +6,8 @@ export type BusinessStatus = "onboarding" | "active" | "paused" | "suspended";
 export interface BusinessSummary {
   id: string;
   slug: string;
+  publicUrl?: string;
+  previousUrls?: string[];
   name: string;
   category: string;
   status: BusinessStatus;
@@ -154,7 +156,9 @@ export const CreateBusinessInputSchema = z.object({
   name: z.string().min(2).max(100),
   slug: z
     .string()
-    .regex(SlugRegex, "Slug must be lowercase alphanumeric with hyphens (e.g. apex-realty)"),
+    .regex(SlugRegex, "Slug must be lowercase alphanumeric with hyphens (e.g. apex-realty)")
+    .optional(),
+  publicUrl: z.string().min(2).max(63).optional(),
   category: z.string().min(1),
   templateId: z.string().optional(),
   identity: TenantIdentitySchema.optional(),

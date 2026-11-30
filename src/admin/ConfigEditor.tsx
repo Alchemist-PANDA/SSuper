@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { adminApi } from "./api";
 import type { BusinessSummary, TenantConfig, ConfigVersionRecord } from "../types/tenant";
+import { PublicUrlField, type UrlAvailabilityState } from "./PublicUrlField";
 import {
   FloppyDisk,
   ArrowCounterClockwise,
@@ -10,6 +11,9 @@ import {
   Database,
   Lightning,
   Sparkle,
+  LinkSimple,
+  Copy,
+  Check,
 } from "@phosphor-icons/react";
 
 interface ConfigEditorProps {
@@ -40,17 +44,40 @@ export function ConfigEditor({ business, onClose, onSaved }: ConfigEditorProps) 
   const [maxConcurrency, setMaxConcurrency] = useState(5);
   const [aiModel, setAiModel] = useState("@cf/zai-org/glm-4.7-flash");
   const [changeSummary, setChangeSummary] = useState("");
+  const [platformOrigin, setPlatformOrigin] = useState<string>(() =>
+    typeof window !== "undefined" ? window.location.origin : "",
+  );
+  const [currentPublicUrl, setCurrentPublicUrl] = useState(business.publicUrl || business.slug);
+  const [draftPublicUrl, setDraftPublicUrl] = useState(business.publicUrl || business.slug);
+  const [previousUrls, setPreviousUrls] = useState<string[]>(business.previousUrls || []);
+  const [urlAvailability, setUrlAvailability] = useState<UrlAvailabilityState>({
+    available: true,
+    checking: false,
+    normalized: business.publicUrl || business.slug,
+    status: "available",
+    message: "Current canonical URL",
+  });
+  const [confirmUrlChange, setConfirmUrlChange] = useState(false);
+  const [publishingUrl, setPublishingUrl] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [bizRes, histRes] = await Promise.all([
+      const [bizRes, histRes, infoRes] = await Promise.all([
         adminApi.getBusiness(business.id),
         adminApi.getConfigHistory(business.id),
+        adminApi.getPlatformInfo().catch(() => null),
       ]);
+      if (infoRes?.publicOrigin) setPlatformOrigin(infoRes.publicOrigin);
       const cfg = bizRes.config;
       setConfig(cfg);
       setHistory(histRes);
+
+      const resolvedUrl = bizRes.summary.publicUrl || bizRes.summary.slug;
+      setCurrentPublicUrl(resolvedUrl);
+      setDraftPublicUrl(resolvedUrl);
+      setPreviousUrls(bizRes.summary.previousUrls || []);
 
       // Populate form
       setName(bizRes.summary.name);
@@ -159,6 +186,43 @@ export function ConfigEditor({ business, onClose, onSaved }: ConfigEditorProps) 
     }
   };
 
+  const handleCopyPublicUrl = async () => {
+    const full = `${platformOrigin}/${currentPublicUrl}`;
+    await navigator.clipboard?.writeText(full).catch(() => undefined);
+    setCopiedUrl(true);
+    setTimeout(() => setCopiedUrl(false), 1800);
+  };
+
+  const handlePublishPublicUrl = async () => {
+    if (urlAvailability.checking || !urlAvailability.available) return;
+    if (urlAvailability.normalized === currentPublicUrl) return;
+    if (!confirmUrlChange) {
+      setConfirmUrlChange(true);
+      return;
+    }
+    setPublishingUrl(true);
+    setFeedback(null);
+    try {
+      const res = await adminApi.updatePublicUrl(business.id, urlAvailability.normalized);
+      setCurrentPublicUrl(res.newUrl);
+      setDraftPublicUrl(res.newUrl);
+      setPreviousUrls(res.previousUrls || []);
+      setConfirmUrlChange(false);
+      setFeedback({
+        type: "success",
+        message: `Public URL updated to ${platformOrigin}/${res.newUrl}. Previous URL (${res.previousUrl}) preserved as an alias.`,
+      });
+      onSaved();
+    } catch (err: unknown) {
+      setFeedback({
+        type: "error",
+        message: err instanceof Error ? err.message : "Failed to update Public URL",
+      });
+    } finally {
+      setPublishingUrl(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md">
       <div className="relative w-full max-w-4xl overflow-hidden rounded-3xl border border-slate-800 bg-slate-900 shadow-2xl flex flex-col max-h-[92vh]">
@@ -172,12 +236,12 @@ export function ConfigEditor({ business, onClose, onSaved }: ConfigEditorProps) 
               </span>
             </div>
             <p className="text-xs text-slate-400 font-mono">
-              /b/{business.slug} • ID: {business.id}
+              /{currentPublicUrl} • ID: {business.id}
             </p>
           </div>
           <div className="flex items-center gap-2">
             <a
-              href={`/b/${business.slug}`}
+              href={`/${currentPublicUrl}`}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 transition-colors border border-slate-700"
@@ -210,6 +274,117 @@ export function ConfigEditor({ business, onClose, onSaved }: ConfigEditorProps) 
           {loading ? (
             <div className="py-12 text-center text-slate-400 text-sm">Loading configuration...</div>
           ) : (
+            <div className="space-y-6">
+              {/* Public URL Settings */}
+              <div className="space-y-4 rounded-2xl border border-indigo-500/30 bg-indigo-950/15 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <LinkSimple size={16} className="text-sky-400" /> Public URL Settings
+                  </h4>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopyPublicUrl}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700 transition-colors"
+                    >
+                      {copiedUrl ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                      {copiedUrl ? "Copied" : "Copy Public URL"}
+                    </button>
+                    <a
+                      href={`/${currentPublicUrl}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-xs text-sky-300 border border-sky-500/30 transition-colors"
+                    >
+                      Open Live Chat <ArrowSquareOut size={13} />
+                    </a>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-400">Current Public URL:</span>
+                  <code className="font-mono text-emerald-300">
+                    {platformOrigin}/{currentPublicUrl}
+                  </code>
+                </div>
+
+                <PublicUrlField
+                  value={draftPublicUrl}
+                  onChange={(val) => {
+                    setDraftPublicUrl(val);
+                    setConfirmUrlChange(false);
+                  }}
+                  platformOrigin={platformOrigin}
+                  excludeBusinessId={business.id}
+                  onAvailabilityChange={setUrlAvailability}
+                  label="Editable Custom URL Name"
+                />
+
+                {confirmUrlChange && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-3 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Confirm changing published URL from <strong>/{currentPublicUrl}</strong> to{" "}
+                      <strong>/{urlAvailability.normalized}</strong>? Previous URLs remain active as
+                      preserved aliases.
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmUrlChange(false)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handlePublishPublicUrl}
+                        disabled={publishingUrl}
+                        className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold"
+                      >
+                        {publishingUrl ? "Publishing..." : "Confirm & Publish"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-slate-400">
+                    {previousUrls.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>Previous URL aliases:</span>
+                        {previousUrls.map((alias) => (
+                          <span
+                            key={alias}
+                            className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700"
+                          >
+                            /{alias}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span>No previous URL aliases yet.</span>
+                    )}
+                  </div>
+
+                  {!confirmUrlChange && (
+                    <button
+                      type="button"
+                      onClick={handlePublishPublicUrl}
+                      disabled={
+                        publishingUrl ||
+                        urlAvailability.checking ||
+                        !urlAvailability.available ||
+                        urlAvailability.normalized === currentPublicUrl
+                      }
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-semibold text-white transition-colors"
+                    >
+                      <FloppyDisk size={14} />
+                      Save and Publish URL
+                    </button>
+                  )}
+                </div>
+              </div>
+
             <form onSubmit={handleSave} className="space-y-6">
               {/* Identity & Contact */}
               <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/40 p-5">
@@ -392,6 +567,7 @@ export function ConfigEditor({ business, onClose, onSaved }: ConfigEditorProps) 
                 </button>
               </div>
             </form>
+            </div>
           )}
 
           {/* Version History & Rollback Table */}

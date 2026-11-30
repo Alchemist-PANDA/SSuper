@@ -1,4 +1,5 @@
 import { BUSINESS_CONFIG, type BusinessConfig } from "./config/businessConfig";
+import { RESERVED_PUBLIC_URLS } from "./url_aliases";
 
 export type CRMProvider = "local" | "sheets" | "activepieces";
 
@@ -125,19 +126,49 @@ export function freshSession(name: string, now = Date.now()): boolean {
 }
 
 /**
+ * Safely extracts the tenant alias from either /b/:slug or root-level /:alias paths.
+ * Returns null for /, reserved system routes (/admin, /crm, /api, etc.).
+ */
+export function resolveTenantAliasFromPath(pathname: string): string | null {
+  if (!pathname || pathname === "/") return null;
+
+  const legacyMatch = pathname.match(/^\/b\/([^/?#]+)/);
+  if (legacyMatch && legacyMatch[1]) {
+    let rawSlug = legacyMatch[1];
+    try {
+      rawSlug = decodeURIComponent(rawSlug);
+    } catch {
+      // Keep raw segment if malformed percent-encoding
+    }
+    return rawSlug.trim() || null;
+  }
+
+  const rootMatch = pathname.match(/^\/([^/?#]+)/);
+  if (rootMatch && rootMatch[1]) {
+    let rawAlias = rootMatch[1];
+    try {
+      rawAlias = decodeURIComponent(rawAlias);
+    } catch {
+      // Keep raw segment if malformed percent-encoding
+    }
+    const trimmed = rawAlias.trim();
+    if (!trimmed || RESERVED_PUBLIC_URLS.has(trimmed.toLowerCase())) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  return null;
+}
+
+/**
  * Safely resolves the session initialization API endpoint from a browser pathname.
- * Maps /b/:slug (and /b/:slug/*) to /api/b/:encodedSlug/session, falling back to /api/session.
+ * Maps /:alias and /b/:slug to /api/b/:encodedAlias/session, falling back to /api/session.
  */
 export function resolveTenantSessionEndpoint(pathname: string): string {
-  const match = pathname.match(/^\/b\/([^/?#]+)/);
-  if (!match || !match[1]) {
+  const alias = resolveTenantAliasFromPath(pathname);
+  if (!alias) {
     return "/api/session";
   }
-  let rawSlug = match[1];
-  try {
-    rawSlug = decodeURIComponent(rawSlug);
-  } catch {
-    // Keep raw segment if malformed percent-encoding
-  }
-  return `/api/b/${encodeURIComponent(rawSlug.trim())}/session`;
+  return `/api/b/${encodeURIComponent(alias)}/session`;
 }
