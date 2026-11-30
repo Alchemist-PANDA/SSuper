@@ -123,7 +123,7 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
         slug: data.slug.trim().toLowerCase(),
         category: data.category || "generic",
         templateId: selectedTemplateId,
-        identity: data.identity,
+        identity: { ...data.identity, name: data.name },
         googleSheetId: enableSecondarySheets ? data.googleSheetId?.trim() || undefined : undefined,
         ai: {
           provider: aiProvider,
