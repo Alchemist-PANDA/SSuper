@@ -48,7 +48,7 @@ export function OverviewTab({
             AI Super Sales Agent X Platform
           </h2>
           <p className="mt-2 text-sm text-slate-300 leading-relaxed">
-            Manage up to 10 independent businesses with dedicated Google Sheets CRM synchronization,
+            Manage up to 10 independent businesses with Cloudflare D1 Native CRM, per-tenant AI controls, and optional secondary Google Sheets sync.
             isolated Durable Object customer memory, and zero-code onboarding.
           </p>
           <div className="mt-6 flex flex-wrap gap-3">

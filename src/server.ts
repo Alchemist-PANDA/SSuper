@@ -1445,26 +1445,32 @@ export default {
 
           let adminUser = null;
           let invitation = null;
-          if (body.adminEmail && env.DB) {
-            const crmAuth = new CrmAuthService(env.DB);
+          if (env.DB) {
             const crmData = new CrmDataService(env.DB);
             await crmData.ensurePipelineStages(created.business.id);
-            if (body.adminPassword && body.adminPassword.length >= 8) {
-              adminUser = await crmAuth.createUser({
-                businessId: created.business.id,
-                email: body.adminEmail,
-                displayName: body.adminDisplayName || body.adminEmail.split("@")[0],
-                password: body.adminPassword,
-                role: "business_admin",
-              });
-            } else {
-              invitation = await crmAuth.createInvitation({
-                businessId: created.business.id,
-                email: body.adminEmail,
-                displayName: body.adminDisplayName || body.adminEmail.split("@")[0],
-                role: "business_admin",
-                invitedBy: actor,
-              });
+            if (body.adminEmail) {
+              const crmAuth = new CrmAuthService(env.DB);
+              if (body.adminPassword && body.adminPassword.length >= 8) {
+                adminUser = await crmAuth.createUser({
+                  businessId: created.business.id,
+                  email: body.adminEmail,
+                  displayName: body.adminDisplayName || body.adminEmail.split("@")[0],
+                  password: body.adminPassword,
+                  role: "business_admin",
+                });
+              } else {
+                const inv = await crmAuth.createInvitation({
+                  businessId: created.business.id,
+                  email: body.adminEmail,
+                  displayName: body.adminDisplayName || body.adminEmail.split("@")[0],
+                  role: "business_admin",
+                  invitedBy: actor,
+                });
+                invitation = {
+                  ...inv,
+                  inviteUrl: `${url.origin}/crm?invite=${inv.inviteToken}`,
+                };
+              }
             }
           }
 

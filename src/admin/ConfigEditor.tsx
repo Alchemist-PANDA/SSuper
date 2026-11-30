@@ -98,7 +98,7 @@ export function ConfigEditor({ business, onClose, onSaved }: ConfigEditorProps) 
           campaignWelcome: config?.welcome.campaignWelcome || {},
         },
         crm: {
-          provider: "sheets",
+          provider: spreadsheetId.trim() ? "sheets" : "local",
           spreadsheetId: spreadsheetId.trim(),
           leadsTab: config?.crm.leadsTab || "Leads",
           eventsTab: config?.crm.eventsTab || "Sales Events",
@@ -304,23 +304,24 @@ export function ConfigEditor({ business, onClose, onSaved }: ConfigEditorProps) 
               {/* CRM Connection */}
               <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/40 p-5">
                 <h4 className="text-sm font-semibold text-white flex items-center gap-2">
-                  <Database size={16} className="text-cyan-400" /> Google Sheets CRM Mapping
+                  <Database size={16} className="text-cyan-400" /> Native D1 CRM &amp; Optional Google Sheets Sync
                 </h4>
+                <div className="text-xs text-emerald-300 bg-emerald-950/30 border border-emerald-900/60 rounded-xl p-3">
+                  Primary CRM: Cloudflare D1 Native CRM is active automatically for this business.
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-400 mb-1">
-                    Google Spreadsheet ID
+                    Google Spreadsheet ID (Optional Secondary Sync)
                   </label>
                   <input
                     type="text"
                     value={spreadsheetId}
                     onChange={(e) => setSpreadsheetId(e.target.value)}
-                    placeholder="1AbCdEfGhIjKlMnOpQrStUvWxYz_..."
+                    placeholder="Leave blank to use Native D1 CRM only"
                     className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2 text-sm font-mono text-cyan-300 focus:outline-none focus:border-indigo-500"
                   />
                   <p className="text-[11px] text-slate-500 mt-1">
-                    Updates will bind this business's CRM coordinator{" "}
-                    <code className="text-indigo-400 font-mono">crm~{business.id}</code> to this
-                    sheet.
+                    Optional: Only enter a Google Spreadsheet ID if you want secondary Google Sheets synchronization.
                   </p>
                 </div>
               </div>

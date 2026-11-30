@@ -26,12 +26,15 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [adminEmail, setAdminEmail] = useState<string>("");
-
-  // CRM test state
-  const [crmTesting, setCrmTesting] = useState(false);
-  const [crmTestResult, setCrmTestResult] = useState<{ success: boolean; message: string } | null>(
-    null,
-  );
+  const [enableSecondarySheets, setEnableSecondarySheets] = useState(false);
+  const [aiProvider, setAiProvider] = useState<"cloudflare" | "openai-compatible">("cloudflare");
+  const [maxConcurrency, setMaxConcurrency] = useState(5);
+  const [aiCallsPerDay, setAiCallsPerDay] = useState(1000);
+  const [fallbackEnabled, setFallbackEnabled] = useState(true);
+  const [createdBizResult, setCreatedBizResult] = useState<{
+    business: BusinessSummary;
+    inviteUrl?: string;
+  } | null>(null);
 
   const {
     register,
@@ -111,41 +114,6 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
     }
   };
 
-  // Test CRM connection
-  const handleTestCrm = async () => {
-    if (!watchedSheetId) {
-      setCrmTestResult({
-        success: false,
-        message: "Please enter a valid Google Spreadsheet ID first.",
-      });
-      return;
-    }
-    setCrmTesting(true);
-    setCrmTestResult(null);
-    try {
-      // Basic client-side check
-      if (!/^[A-Za-z0-9_-]{15,100}$/.test(watchedSheetId)) {
-        throw new Error(
-          "Invalid spreadsheet ID format (must be 15-100 alphanumeric/hyphen characters)",
-        );
-      }
-      // Simulated live validation
-      await new Promise((r) => setTimeout(r, 600));
-      setCrmTestResult({
-        success: true,
-        message: `Verified spreadsheet "${watchedSheetId.slice(0, 8)}...": Headers confirmed for Leads and Sales Events.`,
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to verify spreadsheet.";
-      setCrmTestResult({
-        success: false,
-        message: msg,
-      });
-    } finally {
-      setCrmTesting(false);
-    }
-  };
-
   const onSubmit = async (data: CreateBusinessInput) => {
     setSubmitting(true);
     setError(null);
@@ -156,11 +124,28 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
         category: data.category || "generic",
         templateId: selectedTemplateId,
         identity: data.identity,
-        googleSheetId: data.googleSheetId?.trim() || undefined,
+        googleSheetId: enableSecondarySheets ? data.googleSheetId?.trim() || undefined : undefined,
+        ai: {
+          provider: aiProvider,
+          maxConcurrency: Number(maxConcurrency) || 5,
+          callsPerDay: Number(aiCallsPerDay) || 1000,
+          fallbackEnabled,
+        },
         adminEmail: adminEmail.trim() || undefined,
       };
 
-      const res = await adminApi.createBusiness(payload);
+      const res = (await adminApi.createBusiness(payload)) as {
+        business: BusinessSummary;
+        invitation?: { inviteToken?: string; inviteUrl?: string } | null;
+      };
+      const inviteUrl =
+        res.invitation?.inviteUrl ||
+        (res.invitation?.inviteToken ? `${window.location.origin}/crm?invite=${res.invitation.inviteToken}` : undefined);
+      if (inviteUrl) {
+        setCreatedBizResult({ business: res.business, inviteUrl });
+        setSubmitting(false);
+        return;
+      }
       onSuccess(res.business);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to create business";
@@ -193,7 +178,7 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
           {[
             { num: 1, title: "Identity" },
             { num: 2, title: "Template" },
-            { num: 3, title: "CRM Sync" },
+            { num: 3, title: "CRM Config" },
             { num: 4, title: "AI Limits" },
             { num: 5, title: "Activation" },
           ].map((s) => (
@@ -361,44 +346,27 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
             </div>
           )}
 
-          {/* STEP 3: CRM Connection */}
+          {/* STEP 3: Native CRM Configuration */}
           {step === 3 && (
             <div className="space-y-4">
               <h4 className="text-sm font-semibold text-white">
-                Step 3 — Independent Google Sheets CRM
+                Step 3 — Native CRM Configuration
               </h4>
               <p className="text-xs text-slate-400">
-                Each business synchronizes leads and sales events into its own dedicated Google
-                Spreadsheet. Enter the spreadsheet ID below and run a non-destructive verification
-                test.
+                Every business is automatically provisioned with our built-in Cloudflare D1 Native CRM.
+                No Google Spreadsheet ID, Google Cloud credentials, or external CRM setup is required.
               </p>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Google Spreadsheet ID *
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    {...register("googleSheetId")}
-                    placeholder="e.g. 1AbCdEfGhIjKlMnOpQrStUvWxYz_1234567890"
-                    className="flex-1 rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm font-mono text-cyan-300 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleTestCrm}
-                    disabled={crmTesting || !watchedSheetId}
-                    className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white border border-slate-700 disabled:opacity-50 transition-colors"
-                  >
-                    {crmTesting ? "Testing..." : "Test Connection"}
-                  </button>
+              <div className="rounded-xl border border-emerald-800/70 bg-emerald-950/30 p-4 text-xs space-y-2 text-emerald-200">
+                <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
+                  <Database size={15} className="text-emerald-400" /> Cloudflare D1 Native CRM (Default &amp; Auto-Provisioned)
                 </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Ensure the platform service account has Editor access to this spreadsheet.
-                </p>
+                <div>• Automatic 7-stage sales pipeline (New, Qualified, Contacted, Meeting Scheduled, Proposal Sent, Won, Lost)</div>
+                <div>• Automatic lead capture, round-robin rep assignment, activities, and follow-up tasks</div>
+                <div>• Strict tenant isolation &amp; role-based access control at /crm</div>
               </div>
 
-              <div className="pt-3 border-t border-slate-800">
+              <div className="pt-2">
                 <label className="block text-xs font-medium text-slate-300 mb-1">
                   Business Administrator Email (Optional)
                 </label>
@@ -410,35 +378,37 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
                   className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Generates an initial business_admin role invitation for this business tenant upon creation.
+                  Generates a one-time business_admin invitation link for this tenant upon creation.
                 </p>
               </div>
 
-              {crmTestResult && (
-                <div
-                  className={`rounded-xl p-3.5 text-xs border ${
-                    crmTestResult.success
-                      ? "border-emerald-800 bg-emerald-950/40 text-emerald-300"
-                      : "border-red-800 bg-red-950/40 text-red-300"
-                  }`}
-                >
-                  <div className="font-semibold">
-                    {crmTestResult.success ? "✓ Verification Passed" : "✗ Verification Failed"}
-                  </div>
-                  <div className="mt-1">{crmTestResult.message}</div>
-                </div>
-              )}
+              <div className="pt-3 border-t border-slate-800 space-y-3">
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enableSecondarySheets}
+                    onChange={(e) => setEnableSecondarySheets(e.target.checked)}
+                    className="rounded bg-slate-900 border-slate-700 text-indigo-600"
+                  />
+                  <span>Enable Optional Secondary Google Sheets Sync (Disabled by default)</span>
+                </label>
 
-              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs space-y-2 text-slate-300">
-                <div className="font-medium text-white flex items-center gap-1.5">
-                  <Database size={15} className="text-indigo-400" /> Sheets CRM Guarantee:
-                </div>
-                <div>
-                  • Dedicated coordinator Durable Object:{" "}
-                  <code className="font-mono text-indigo-400">crm~{watchedSlug || "biz_id"}</code>
-                </div>
-                <div>• Durable SQLite local outbox committed before API transmission</div>
-                <div>• Automatic exponential backoff & duplicate-event protection</div>
+                {enableSecondarySheets && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                      Google Spreadsheet ID (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      {...register("googleSheetId")}
+                      placeholder="e.g. 1AbCdEfGhIjKlMnOpQrStUvWxYz_1234567890"
+                      className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm font-mono text-cyan-300 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Optional secondary sync only. Native D1 CRM works 100% independently.
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -447,7 +417,7 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
           {step === 4 && (
             <div className="space-y-4">
               <h4 className="text-sm font-semibold text-white">
-                Step 4 — AI Model & Concurrency Policy
+                Step 4 — AI Model &amp; Concurrency Policy
               </h4>
               <p className="text-xs text-slate-400">
                 Configure model limits, fair-share concurrency controls, and fallback rules for this
@@ -457,11 +427,12 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
-                    AI Provider & Model
+                    AI Provider &amp; Model
                   </label>
                   <select
                     className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-                    defaultValue="cloudflare"
+                    value={aiProvider}
+                    onChange={(e) => setAiProvider(e.target.value as "cloudflare" | "openai-compatible")}
                   >
                     <option value="cloudflare">
                       Cloudflare Workers AI (@cf/zai-org/glm-4.7-flash)
@@ -476,7 +447,8 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
                   </label>
                   <input
                     type="number"
-                    defaultValue={5}
+                    value={maxConcurrency}
+                    onChange={(e) => setMaxConcurrency(Number(e.target.value))}
                     min={1}
                     max={20}
                     className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
@@ -494,8 +466,9 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
                   </label>
                   <input
                     type="number"
-                    defaultValue={1000}
-                    min={100}
+                    value={aiCallsPerDay}
+                    onChange={(e) => setAiCallsPerDay(Number(e.target.value))}
+                    min={50}
                     max={100000}
                     className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
                   />
@@ -507,12 +480,13 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
                   <div className="flex items-center gap-2 pt-2">
                     <input
                       type="checkbox"
-                      defaultChecked
+                      checked={fallbackEnabled}
+                      onChange={(e) => setFallbackEnabled(e.target.checked)}
                       id="fb"
                       className="rounded bg-slate-900 border-slate-800 text-indigo-600"
                     />
                     <label htmlFor="fb" className="text-xs text-slate-300">
-                      Fall back to consultative engine when AI queue times out
+                      Fall back to consultative engine when AI budget or queue limit is reached
                     </label>
                   </div>
                 </div>
@@ -524,7 +498,7 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
           {step === 5 && (
             <div className="space-y-4">
               <h4 className="text-sm font-semibold text-white">
-                Step 5 — Pre-Flight Review & Activation
+                Step 5 — Pre-Flight Review &amp; Activation
               </h4>
               <p className="text-xs text-slate-400">
                 Confirm your configuration summary. Clicking Activate will publish the new tenant
@@ -545,24 +519,54 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
                   <span className="capitalize">{selectedTemplateId.replace("_", " ")}</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-800/60">
-                  <span className="text-slate-400">Google Sheet Target:</span>
-                  <span className="font-mono text-cyan-400">
-                    {watchedSheetId || "Local Outbox"}
+                  <span className="text-slate-400">Primary CRM:</span>
+                  <span className="font-medium text-emerald-400">
+                    Cloudflare D1 Native CRM (Auto-Provisioned)
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-slate-800/60">
+                  <span className="text-slate-400">Secondary Google Sheets Sync:</span>
+                  <span className="font-mono text-slate-400">
+                    {enableSecondarySheets && watchedSheetId ? watchedSheetId : "Disabled (Optional)"}
                   </span>
                 </div>
                 <div className="flex justify-between py-1">
                   <span className="text-slate-400">Isolation Status:</span>
                   <span className="text-emerald-400 font-medium flex items-center gap-1">
-                    <ShieldCheck size={14} /> Hardware-Isolated DO Actor + Scoped Token
+                    <ShieldCheck size={14} /> D1 Tenant Isolation + Scoped HMAC Session Token
                   </span>
                 </div>
               </div>
+
+              {createdBizResult && (
+                <div className="rounded-2xl border border-emerald-700 bg-emerald-950/40 p-4 text-xs space-y-2">
+                  <div className="font-bold text-emerald-300">
+                    ✓ Business Activated &amp; Admin Invitation Generated
+                  </div>
+                  <p className="text-slate-300">
+                    Share this one-time invitation link with the business administrator to set their password:
+                  </p>
+                  <div className="rounded-lg bg-slate-950 border border-slate-800 p-2.5 font-mono text-indigo-300 break-all select-all">
+                    {createdBizResult.inviteUrl}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Footer Navigation */}
         <div className="flex items-center justify-between border-t border-slate-800 px-6 py-4 bg-slate-950/80">
+          {createdBizResult ? (
+            <button
+              type="button"
+              onClick={() => onSuccess(createdBizResult.business)}
+              className="ml-auto inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors"
+            >
+              Done &amp; Open Control Center
+            </button>
+          ) : (
+            <>
           <button
             type="button"
             onClick={() => setStep((s) => Math.max(1, s - 1))}
@@ -597,6 +601,8 @@ export function OnboardingWizard({ onClose, onSuccess }: OnboardingWizardProps) 
               <Sparkle size={15} weight="fill" />
               {submitting ? "Publishing Tenant..." : "Activate Business Now"}
             </button>
+          )}
+            </>
           )}
         </div>
       </div>

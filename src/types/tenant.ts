@@ -163,6 +163,15 @@ export const CreateBusinessInputSchema = z.object({
     .regex(SpreadsheetIdRegex, "Invalid Google Spreadsheet ID")
     .optional()
     .or(z.literal("")),
+  ai: z
+    .object({
+      provider: z.enum(["cloudflare", "openai-compatible"]).optional(),
+      model: z.string().optional(),
+      fallbackEnabled: z.boolean().optional(),
+      maxConcurrency: z.number().int().min(1).max(20).optional(),
+      callsPerDay: z.number().int().min(50).max(100000).optional(),
+    })
+    .optional(),
 });
 
 export type CreateBusinessInput = z.infer<typeof CreateBusinessInputSchema>;

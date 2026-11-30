@@ -310,9 +310,13 @@ export class TenantRegistry {
       objections: template.config.objections,
       crm: {
         ...template.config.crm,
-        spreadsheetId: input.googleSheetId || template.config.crm.spreadsheetId || "",
+        provider: input.googleSheetId?.trim() ? "sheets" : "local",
+        spreadsheetId: input.googleSheetId?.trim() || "",
       },
-      ai: template.config.ai,
+      ai: {
+        ...template.config.ai,
+        ...(input.ai || {}),
+      },
       limits: template.config.limits,
     };
 
