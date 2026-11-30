@@ -1,0 +1,26 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "account_id": "79035b9e8ef2ec2993eec4c5dd11c62d",
+  "name": "ai-super-sales-agent-x-production",
+  "main": "./legacy_redirect_worker.ts",
+  "workers_dev": true,
+  "compatibility_date": "2026-06-11",
+  "durable_objects": {
+    "bindings": [
+      {
+        "class_name": "ChatAgent",
+        "name": "ChatAgent"
+      }
+    ]
+  },
+  "services": [
+    {
+      "binding": "CHAT_SERVICE",
+      "service": "chat"
+    }
+  ],
+  "vars": {
+    "TARGET_ORIGIN": "https://chat.city-science-academy-digital-campus.workers.dev",
+    "REDIRECT_STATUS": "301"
+  }
+}

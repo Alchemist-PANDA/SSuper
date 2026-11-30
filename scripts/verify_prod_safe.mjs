@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-const PROD_URL = "https://ai-super-sales-agent-x-production.city-science-academy-digital-campus.workers.dev";
+const PROD_URL = "https://chat.city-science-academy-digital-campus.workers.dev";
 
 async function main() {
   console.log("=== Non-Disruptive Production Verification ===");

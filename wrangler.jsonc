@@ -83,7 +83,7 @@
       },
     },
     "production": {
-      "name": "ai-super-sales-agent-x-production",
+      "name": "chat",
       "workers_dev": true,
       "vars": {
         "CRM_PROVIDER": "sheets",

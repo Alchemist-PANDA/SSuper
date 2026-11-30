@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 
 export const STAGING_ACCOUNT_ID = "79035b9e8ef2ec2993eec4c5dd11c62d";
 export const STAGING_WORKER_NAME = "ai-super-sales-agent-x-staging";
-export const PRODUCTION_WORKER_NAME = "ai-super-sales-agent-x-production";
+export const PRODUCTION_WORKER_NAME = "chat";
+export const LEGACY_PRODUCTION_WORKER_NAME = "ai-super-sales-agent-x-production";
 export const XANDERS_PRODUCTION_WORKER = "ai-super-sales-agent";
 export const XANDERS_STAGING_WORKER = "ai-super-sales-agent-staging";
 export const XANDERS_PRODUCTION_SHEET_ID = "1rkprszdvfQJt433_U6fRkelnqzz9pdk0MNPp4WBReAM";
@@ -14,6 +15,7 @@ export function validateStagingConfig(config) {
   assert.equal(config?.targetEnvironment, STAGING_ENVIRONMENT, "staging environment is required");
   assert.equal(config?.name, STAGING_WORKER_NAME, "staging Worker name mismatch");
   assert.notEqual(config?.name, PRODUCTION_WORKER_NAME, "production Worker target rejected");
+  assert.notEqual(config?.name, LEGACY_PRODUCTION_WORKER_NAME, "legacy production Worker target rejected");
   assert.notEqual(config?.name, XANDERS_PRODUCTION_WORKER, "Xanders production Worker rejected");
   assert.notEqual(config?.name, XANDERS_STAGING_WORKER, "Xanders staging Worker rejected");
   assert.equal(config?.workers_dev, true, "staging workers_dev target required");
