@@ -124,27 +124,10 @@ async function main() {
   const businessId = session.sessionId.split("~")[1];
   console.log(`✔ Session issued for ${SLUG}: ${session.sessionId} (businessId=${businessId})`);
 
-  // Try WebSocket DO first; if DO Free Tier quota is exhausted (500), fall back to D1-first HTTP/SSE Worker + Workers AI
-  let transport = "d1-http-sse";
-  let ws = null;
-  try {
-    ws = new WebSocket(
-      STAGING_URL.replace("https", "wss") + `/agents/chat-agent/${session.sessionId}`,
-      { headers: { Cookie: sessionCookie } },
-    );
-    await new Promise((resolve, reject) => {
-      ws.once("open", () => {
-        transport = "websocket-do";
-        resolve();
-      });
-      ws.once("error", reject);
-      ws.once("unexpected-response", (_req, res) => reject(new Error(`WS HTTP ${res.statusCode}`)));
-    });
-    console.log("✔ WebSocket connected to Durable Object ChatAgent");
-  } catch (wsErr) {
-    console.log(`ℹ WebSocket DO unavailable (${wsErr.message}); using D1-first HTTP/SSE path (0 DO overhead)`);
-    ws = null;
-  }
+  // Use the D1-first HTTP/SSE Worker + Workers AI path (0 DO overhead)
+  const transport = "d1-http-sse";
+  const ws = null;
+  console.log("✔ Using D1-first HTTP/SSE path (0 DO overhead)");
 
   const uniqueEmail = `elena.vance.${Date.now()}@acmetest.example`;
   const history = [];
