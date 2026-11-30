@@ -35,7 +35,7 @@ import { handleCrmRoutes } from "./crm/routes";
 import { CrmDataService } from "./crm/data";
 import { CrmAuthService, type CrmRole, verifyPassword } from "./crm/auth";
 import { ResourceGovernor } from "./resource_governor";
-import { handleD1ChatRequest } from "./d1_chat";
+import { handleD1ChatRequest, handleD1ChatHistory } from "./d1_chat";
 
 const UNIVERSAL_SAFETY_CONSTRAINTS = `
 CONDUCT AND SAFETY:
@@ -1780,6 +1780,44 @@ export default {
       }
 
       // GET /api/admin/ai-usage & GET /api/admin/resource-governor (D1-backed, zero DO wakeups)
+      if (url.pathname === "/api/admin/dead-letter" && request.method === "GET") {
+        if (!env.DB) return Response.json({ events: [] }, { headers: corsHeaders });
+        try {
+          const { results } = await env.DB
+            .prepare(
+              "SELECT id, business_id, event_type, source_event_id, source_lead_id, processing_status, attempt_count, last_error, created_at FROM crm_event_delivery WHERE processing_status IN ('failed', 'dead_letter') ORDER BY created_at DESC LIMIT 50",
+            )
+            .all<Record<string, unknown>>();
+          return Response.json({ events: results || [] }, { headers: corsHeaders });
+        } catch {
+          return Response.json({ events: [] }, { headers: corsHeaders });
+        }
+      }
+
+      if (url.pathname.startsWith("/api/admin/dead-letter/") && url.pathname.endsWith("/replay") && request.method === "POST") {
+        if (!env.DB) return Response.json({ error: "Database unavailable" }, { status: 503, headers: corsHeaders });
+        const deliveryId = url.pathname.slice("/api/admin/dead-letter/".length, -"/replay".length);
+        const row = await env.DB
+          .prepare("SELECT id, business_id, source_event_id, processing_status, payload_json FROM crm_event_delivery WHERE id = ?")
+          .bind(deliveryId)
+          .first<{ id: string; business_id: string; source_event_id: string; processing_status: string; payload_json: string }>();
+        if (!row) return Response.json({ error: "Dead-letter event not found" }, { status: 404, headers: corsHeaders });
+        if (row.processing_status === "delivered") {
+          return Response.json({ success: true, deduplicated: true, message: "Event already delivered; skipped duplicate replay." }, { headers: corsHeaders });
+        }
+        try {
+          const payload = JSON.parse(row.payload_json) as Parameters<CrmDataService["processLeadEvent"]>[1];
+          const crmData = new CrmDataService(env.DB);
+          const syncRes = await crmData.processLeadEvent(row.business_id, payload);
+          return Response.json({ success: true, deduplicated: !syncRes.created, leadId: syncRes.leadId }, { headers: corsHeaders });
+        } catch (err) {
+          return Response.json(
+            { error: err instanceof Error ? err.message : "Replay failed" },
+            { status: 500, headers: corsHeaders },
+          );
+        }
+      }
+
       if (url.pathname === "/api/admin/resource-governor" && request.method === "GET") {
         const businesses = await registry.listBusinesses();
         const activeCount = businesses.filter((b) => b.status === "active").length;
@@ -1857,20 +1895,32 @@ export default {
 
     // ==========================================
     // DATA PLANE: D1-First Stateless Chat SSE API
-    // POST /api/b/:idOrSlug/chat (Zero DO overhead)
+    // GET/POST /api/b/:idOrSlug/chat (Zero DO overhead)
     // ==========================================
-    if (url.pathname.startsWith("/api/b/") && url.pathname.endsWith("/chat") && request.method === "POST") {
+    if (url.pathname.startsWith("/api/b/") && url.pathname.endsWith("/chat")) {
       if (!env.DB) return new Response("Database unavailable", { status: 503, headers: corsHeaders });
       const idOrSlug = url.pathname.split("/")[3];
-      return handleD1ChatRequest({
-        request,
-        idOrSlug,
-        db: env.DB,
-        registry: getRegistry(env),
-        env,
-        corsHeaders,
-        safetyConstraints: UNIVERSAL_SAFETY_CONSTRAINTS,
-      });
+      if (request.method === "GET") {
+        return handleD1ChatHistory({
+          request,
+          idOrSlug,
+          db: env.DB,
+          registry: getRegistry(env),
+          sessionSecret: env.SESSION_SECRET,
+          corsHeaders,
+        });
+      }
+      if (request.method === "POST") {
+        return handleD1ChatRequest({
+          request,
+          idOrSlug,
+          db: env.DB,
+          registry: getRegistry(env),
+          env,
+          corsHeaders,
+          safetyConstraints: UNIVERSAL_SAFETY_CONSTRAINTS,
+        });
+      }
     }
 
     // ==========================================

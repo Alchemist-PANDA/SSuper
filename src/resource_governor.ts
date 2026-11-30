@@ -454,8 +454,8 @@ export class ResourceGovernor {
       warnings.push("Account DO SQLite write usage >= 80% of daily safety cap");
     }
 
-    // Assuming avg 3 AI turns/conversation * ~40 neurons/turn = ~120 neurons/conversation
-    const neuronsPerConv = 120;
+    // Based on live observed Workers AI consumption (~77 neurons/turn * 3 turns = ~231 neurons/conversation)
+    const neuronsPerConv = 231;
     const maxAiConvsAccount = Math.floor(GOVERNOR_SAFETY_CAPS.accountNeuronsPerDay / neuronsPerConv);
     const divisor = Math.max(1, activeBusinessCount);
 

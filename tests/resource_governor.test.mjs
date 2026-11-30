@@ -84,8 +84,9 @@ test("4. ResourceGovernor isolates tenant budgets and produces accurate capacity
 
   const report = await governor.getReport(10);
   assert.equal(report.dateUtc, currentUtcDateKey());
-  assert.ok(report.sustainableDailyCapacity.maxAiConversationsPerDayAccount >= 70);
-  assert.equal(report.sustainableDailyCapacity.maxAiConversationsPerTenantPerDay, 7);
+  assert.equal(report.sustainableDailyCapacity.neuronsPerConversationEst, 231);
+  assert.equal(report.sustainableDailyCapacity.maxAiConversationsPerDayAccount, 38);
+  assert.equal(report.sustainableDailyCapacity.maxAiConversationsPerTenantPerDay, 3);
   assert.equal(report.sustainableDailyCapacity.totalMessagesWithFallbackPerDay, 5000);
 });
 

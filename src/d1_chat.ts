@@ -36,6 +36,25 @@ CREATE TABLE IF NOT EXISTS d1_chat_sessions (
 `;
 
 let d1ChatSchemaReady = false;
+const sessionLocks = new Map<string, Promise<void>>();
+
+async function withSessionLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = sessionLocks.get(sessionId) || Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  sessionLocks.set(sessionId, next);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (sessionLocks.get(sessionId) === next) {
+      sessionLocks.delete(sessionId);
+    }
+  }
+}
 
 async function ensureD1ChatSchema(db: D1Like): Promise<void> {
   if (d1ChatSchemaReady) return;
@@ -95,6 +114,54 @@ function createSseResponse(
   });
 }
 
+export async function handleD1ChatHistory(params: {
+  request: Request;
+  idOrSlug: string;
+  db: D1Like;
+  registry: TenantRegistry;
+  sessionSecret?: string;
+  corsHeaders: Record<string, string>;
+}): Promise<Response> {
+  const { request, idOrSlug, db, registry, sessionSecret, corsHeaders } = params;
+  const url = new URL(request.url);
+  const sessionId = (url.searchParams.get("sessionId") || "").trim();
+  if (!sessionId) {
+    return Response.json({ error: "sessionId is required" }, { status: 400, headers: corsHeaders });
+  }
+  const resolved = await registry.resolveTenant(idOrSlug);
+  if (!resolved) {
+    return Response.json({ error: "Business not found" }, { status: 404, headers: corsHeaders });
+  }
+  if (
+    !isProspectSession(sessionId) ||
+    !freshSession(sessionId) ||
+    getBusinessIdFromSession(sessionId, "default") !== resolved.summary.id
+  ) {
+    return Response.json({ error: "Forbidden" }, { status: 403, headers: corsHeaders });
+  }
+  const secret = sessionSecret || "dev-session-signing-secret-key-32b";
+  const validation = await validateSessionAccess(request, sessionId, secret);
+  if (!validation.allowed) {
+    return Response.json({ error: "Forbidden" }, { status: 403, headers: corsHeaders });
+  }
+
+  await ensureD1ChatSchema(db);
+  const row = await db
+    .prepare("SELECT messages_json FROM d1_chat_sessions WHERE session_id = ? AND business_id = ?")
+    .bind(sessionId, resolved.summary.id)
+    .first<{ messages_json: string }>();
+
+  let messages: ModelMessage[] = [];
+  if (row?.messages_json) {
+    try {
+      messages = JSON.parse(row.messages_json) as ModelMessage[];
+    } catch {
+      messages = [];
+    }
+  }
+  return Response.json({ sessionId, messages }, { headers: corsHeaders });
+}
+
 export async function handleD1ChatRequest(params: {
   request: Request;
   idOrSlug: string;
@@ -124,15 +191,16 @@ export async function handleD1ChatRequest(params: {
     return Response.json({ error: "This business has been suspended." }, { status: 403, headers: corsHeaders });
   }
 
-  let body: { sessionId?: string; message?: string };
+  let body: { sessionId?: string; message?: string; requestId?: string };
   try {
-    body = (await request.json()) as { sessionId?: string; message?: string };
+    body = (await request.json()) as { sessionId?: string; message?: string; requestId?: string };
   } catch {
     return Response.json({ error: "Invalid JSON body" }, { status: 400, headers: corsHeaders });
   }
 
   const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
   const userMessage = typeof body.message === "string" ? body.message.trim() : "";
+  const requestId = typeof body.requestId === "string" ? body.requestId.trim().slice(0, 128) : "";
   if (!sessionId || !userMessage) {
     return Response.json({ error: "sessionId and message are required" }, { status: 400, headers: corsHeaders });
   }
@@ -155,50 +223,76 @@ export async function handleD1ChatRequest(params: {
   }
 
   const bizId = resolved.summary.id;
-  const governor = new ResourceGovernor(db);
-  const msgDecision = await governor.checkAndConsumeMessage(
-    bizId,
-    Math.min(resolved.config.limits.messagesPerDay || 500, 500),
-  );
-  if (!msgDecision.allowed) {
-    return Response.json(
-      { error: "TooManyRequests", message: msgDecision.reason, retryAfter: msgDecision.retryAfterSeconds },
-      { status: 429, headers: { ...corsHeaders, "Retry-After": String(msgDecision.retryAfterSeconds || 60) } },
+  return withSessionLock(sessionId, async () => {
+    const governor = new ResourceGovernor(db);
+    await ensureD1ChatSchema(db);
+    let d1RowsRead = 1; // tenant resolve
+    let d1RowsWritten = 0;
+
+    const existing = await db
+      .prepare("SELECT lead_state_json, messages_json FROM d1_chat_sessions WHERE session_id = ? AND business_id = ?")
+      .bind(sessionId, bizId)
+      .first<{ lead_state_json: string; messages_json: string }>();
+    d1RowsRead += 1;
+
+    type StoredLeadState = LeadState & {
+      lastRequestId?: string;
+      lastReplyText?: string;
+      lastProvider?: string;
+      lastModel?: string;
+    };
+
+    const nowIso = new Date().toISOString();
+    const lead: StoredLeadState = existing?.lead_state_json
+      ? (JSON.parse(existing.lead_state_json) as StoredLeadState)
+      : {
+          recordVersion: 0,
+          leadId: `lead_${crypto.randomUUID().slice(0, 12)}`,
+          visitorId: `vis_${crypto.randomUUID().slice(0, 12)}`,
+          sessionId,
+          campaignSource: "direct",
+          stage: "DISCOVER",
+          leadScore: 20,
+          qualificationStatus: "cold",
+          qualification: {},
+          contact: {},
+          objections: [],
+          bookingIntent: false,
+          bookingUrlClicked: false,
+          humanHandoverRequested: false,
+          converted: false,
+          nextAction: "Qualify prospect",
+          lastActivity: nowIso,
+        };
+
+    // Duplicate request deduplication: return cached SSE response without extra AI or CRM cost
+    if (requestId && lead.lastRequestId === requestId && typeof lead.lastReplyText === "string") {
+      return createSseResponse(
+        lead.lastReplyText,
+        {
+          provider: lead.lastProvider || "deduplicated",
+          model: lead.lastModel || "idempotent-cache",
+          latencyMs: 0,
+          neuronsEst: 0,
+          d1RowsRead,
+          d1RowsWritten: 0,
+        },
+        corsHeaders,
+      );
+    }
+
+    const msgDecision = await governor.checkAndConsumeMessage(
+      bizId,
+      Math.min(resolved.config.limits.messagesPerDay || 500, 500),
     );
-  }
-
-  await ensureD1ChatSchema(db);
-  let d1RowsRead = 2; // tenant resolve + governor load
-  let d1RowsWritten = 1; // governor increment
-
-  const existing = await db
-    .prepare("SELECT lead_state_json, messages_json FROM d1_chat_sessions WHERE session_id = ? AND business_id = ?")
-    .bind(sessionId, bizId)
-    .first<{ lead_state_json: string; messages_json: string }>();
-  d1RowsRead += 1;
-
-  const nowIso = new Date().toISOString();
-  let lead: LeadState = existing?.lead_state_json
-    ? (JSON.parse(existing.lead_state_json) as LeadState)
-    : {
-        recordVersion: 0,
-        leadId: `lead_${crypto.randomUUID().slice(0, 12)}`,
-        visitorId: `vis_${crypto.randomUUID().slice(0, 12)}`,
-        sessionId,
-        campaignSource: "direct",
-        stage: "DISCOVER",
-        leadScore: 20,
-        qualificationStatus: "cold",
-        qualification: {},
-        contact: {},
-        objections: [],
-        bookingIntent: false,
-        bookingUrlClicked: false,
-        humanHandoverRequested: false,
-        converted: false,
-        nextAction: "Qualify prospect",
-        lastActivity: nowIso,
-      };
+    d1RowsRead += 1;
+    d1RowsWritten += 1;
+    if (!msgDecision.allowed) {
+      return Response.json(
+        { error: "TooManyRequests", message: msgDecision.reason, retryAfter: msgDecision.retryAfterSeconds },
+        { status: 429, headers: { ...corsHeaders, "Retry-After": String(msgDecision.retryAfterSeconds || 60) } },
+      );
+    }
 
   const messages: ModelMessage[] = existing?.messages_json
     ? (JSON.parse(existing.messages_json) as ModelMessage[])
@@ -308,6 +402,12 @@ ESCALATION_AND_BOOKING: If the customer asks for a human or specialist, acknowle
   }
 
   recentMessages.push({ role: "assistant", content: replyText });
+  if (requestId) {
+    lead.lastRequestId = requestId;
+    lead.lastReplyText = replyText;
+    lead.lastProvider = providerName;
+    lead.lastModel = modelName;
+  }
 
   await db
     .prepare(
@@ -419,4 +519,5 @@ ESCALATION_AND_BOOKING: If the customer asks for a human or specialist, acknowle
     },
     corsHeaders,
   );
+  });
 }

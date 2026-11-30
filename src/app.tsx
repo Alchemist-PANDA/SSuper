@@ -1,7 +1,4 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { useAgent } from "agents/react";
-import { useAgentChat } from "@cloudflare/ai-chat/react";
-import type { ChatAgent } from "./server";
 import type { BusinessConfig } from "./config/businessConfig";
 import { resolveTenantSessionEndpoint } from "./runtimeConfig";
 import {
@@ -428,49 +425,166 @@ function SalesChatScreen({
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const agent = useAgent<ChatAgent>({
-    agent: "ChatAgent",
-    name: session.sessionId,
-    onOpen: useCallback(() => {
-      setConnected(true);
-      setConnectionProblem(false);
-    }, []),
-    onClose: useCallback(() => setConnected(false), []),
-    onError: useCallback(() => {
-      setConnected(false);
-      setConnectionProblem(true);
-    }, []),
-  });
+  type UiChatMessage = {
+    id: string;
+    role: "user" | "assistant";
+    parts: { type: "text"; text: string }[];
+  };
 
-  const { messages, sendMessage, stop, status } = useAgentChat({
-    agent,
-    experimental_throttle: 50,
-  });
+  const [messages, setMessages] = useState<UiChatMessage[]>([]);
+  const [status, setStatus] = useState<"ready" | "submitted" | "streaming">("ready");
   const busy = status === "submitted" || status === "streaming";
 
+  const chatEndpoint = (() => {
+    const match = window.location.pathname.match(/^\/b\/([^/]+)/);
+    if (match?.[1]) return `/api/b/${encodeURIComponent(match[1])}/chat`;
+    const parts = session.sessionId.split("~");
+    const bizId = parts.length === 4 ? parts[1] : "default";
+    return `/api/b/${encodeURIComponent(bizId)}/chat`;
+  })();
+
   useEffect(() => {
-    if (!connected || status !== "ready") return;
-    void agent
-      .call<{ text: string }>("ensureWelcome", [session.welcomeMessage])
-      .then((saved) => setPersistedWelcome(saved.text))
-      .catch(() => setPersistedWelcome(session.welcomeMessage));
-    void agent
-      .call("setArrivalMetadata", [
-        {
-          campaignSource: session.campaignSource,
-          invitationId: session.invitationId,
-        },
-      ])
-      .catch(() => undefined);
-  }, [
-    agent,
-    connected,
-    session.campaignSource,
-    session.invitationId,
-    session.welcomeMessage,
-    status,
-  ]);
+    setPersistedWelcome(session.welcomeMessage);
+    setConnected(true);
+    setConnectionProblem(false);
+
+    let cancelled = false;
+    void fetch(`${chatEndpoint}?sessionId=${encodeURIComponent(session.sessionId)}`, {
+      credentials: "include",
+    })
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          messages?: { role?: string; content?: string }[];
+        };
+        if (cancelled || !Array.isArray(data.messages)) return;
+        setMessages(
+          data.messages
+            .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+            .map((m, idx) => ({
+              id: `hist_${idx}`,
+              role: m.role as "user" | "assistant",
+              parts: [{ type: "text", text: m.content || "" }],
+            })),
+        );
+      })
+      .catch(() => {
+        // Welcome message still renders cleanly even if history check fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chatEndpoint, session.sessionId, session.welcomeMessage]);
+
+  const stop = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStatus("ready");
+  }, []);
+
+  const sendMessage = useCallback(
+    async ({ text }: { text: string }) => {
+      const requestId = crypto.randomUUID();
+      const userMsgId = `u_${requestId}`;
+      const assistantMsgId = `a_${requestId}`;
+
+      setMessages((prev) => [
+        ...prev,
+        { id: userMsgId, role: "user", parts: [{ type: "text", text }] },
+      ]);
+      setStatus("submitted");
+      setConnectionProblem(false);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const res = await fetch(chatEndpoint, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId: session.sessionId,
+            message: text,
+            requestId,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          let errMsg = "Temporary connection issue. Please try sending your message again.";
+          try {
+            const errJson = (await res.json()) as { message?: string; error?: string };
+            if (errJson.message) errMsg = errJson.message;
+          } catch {
+            // ignore
+          }
+          setConnectionProblem(true);
+          setMessages((prev) => [
+            ...prev,
+            { id: assistantMsgId, role: "assistant", parts: [{ type: "text", text: errMsg }] },
+          ]);
+          setStatus("ready");
+          return;
+        }
+
+        setStatus("streaming");
+        const bodyText = await res.text();
+        let replyText = "";
+        for (const line of bodyText.split("\n")) {
+          if (!line.startsWith("data: ")) continue;
+          const payload = line.slice(6).trim();
+          if (payload === "[DONE]") break;
+          try {
+            const evt = JSON.parse(payload) as { type?: string; delta?: string };
+            if (evt.type === "text-delta" && evt.delta) {
+              replyText += evt.delta;
+            }
+          } catch {
+            // ignore non-JSON SSE lines
+          }
+        }
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
+            role: "assistant",
+            parts: [
+              {
+                type: "text",
+                text: replyText || "I received your message. How else can I assist you?",
+              },
+            ],
+          },
+        ]);
+        setConnected(true);
+      } catch (err) {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          setConnectionProblem(true);
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: assistantMsgId,
+              role: "assistant",
+              parts: [
+                {
+                  type: "text",
+                  text: "Network interruption occurred. Please check your connection and try again.",
+                },
+              ],
+            },
+          ]);
+        }
+      } finally {
+        abortRef.current = null;
+        setStatus("ready");
+      }
+    },
+    [chatEndpoint, session.sessionId],
+  );
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({
@@ -646,7 +760,7 @@ function SalesChatScreen({
     <div className="xanders-app">
       <header className="xanders-header">
         <div className="xanders-header-person">
-          <div className="xanders-avatar">X</div>
+          <div className="xanders-avatar">{session.business.identity.name.slice(0, 1).toUpperCase()}</div>
           <div>
             <h1>{session.business.identity.name}</h1>
             <p>{connected ? "online" : "reconnecting…"}</p>
@@ -665,11 +779,11 @@ function SalesChatScreen({
 
       {connectionProblem && (
         <output className="xanders-connection-alert">
-          <WarningCircle size={16} /> Connection interrupted. Xanders will reconnect automatically.
+          <WarningCircle size={16} /> Connection interrupted. Please retry your message.
         </output>
       )}
 
-      <main className="xanders-chat" aria-label="Conversation with Xanders">
+      <main className="xanders-chat" aria-label={`Conversation with ${session.business.identity.name}`}>
         <div className="xanders-chat-inner">
           {persistedWelcome && <MessageBubble speaker="assistant" text={persistedWelcome} />}
 
