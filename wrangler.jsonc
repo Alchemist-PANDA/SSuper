@@ -107,6 +107,12 @@
         },
       ],
       "ai": { "binding": "AI", "remote": true },
+      "r2_buckets": [
+        {
+          "binding": "PROPERTY_MEDIA_BUCKET",
+          "bucket_name": "ai-sales-property-media-production"
+        }
+      ],
       "durable_objects": {
         "bindings": [
           {
