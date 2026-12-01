@@ -314,7 +314,7 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
   // Strict cross-tenant isolation enforcement:
   // Non-platform users cannot access data of another business
   if (user.role !== "platform_owner") {
-    const requestedBiz = url.searchParams.get("business_id") || request.headers.get("X-Business-Id");
+    const requestedBiz = url.searchParams.get("business_id") || url.searchParams.get("businessId") || request.headers.get("X-Business-Id");
     if (requestedBiz && requestedBiz !== user.businessId) {
       return error("Forbidden: Cross-tenant access denied", 403);
     }
@@ -323,7 +323,7 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
   // Resolve target business for operations (platform_owner can specify business_id)
   const getTargetBiz = (body?: Record<string, unknown>): string => {
     if (user.role === "platform_owner") {
-      const q = url.searchParams.get("business_id");
+      const q = url.searchParams.get("business_id") || url.searchParams.get("businessId");
       if (q) return q;
       const h = request.headers.get("X-Business-Id");
       if (h) return h;
@@ -747,6 +747,9 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
 
   if (url.pathname === "/api/crm/properties" && request.method === "POST") {
     if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+    if (targetBiz === "__platform__") {
+      return error("Please select a tenant business before creating a property.", 400);
+    }
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body.name !== "string" || body.name.trim().length < 2) {
       return error("Property name must be at least 2 characters", 400);
