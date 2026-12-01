@@ -24,6 +24,11 @@ import { CrmDataService } from "./crm/data";
 import { SalesAutomationService } from "./automation";
 import { ResourceGovernor, estimateNeuronsFromTokens } from "./resource_governor";
 import type { LeadState } from "./types/sales";
+import {
+  retrievePropertyResponse,
+  type ChatMediaAttachment,
+  type PropertyConversationMemory,
+} from "./property_retrieval";
 
 const D1_CHAT_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS d1_chat_sessions (
@@ -77,6 +82,7 @@ function createSseResponse(
     d1RowsWritten?: number;
   },
   corsHeaders: Record<string, string>,
+  attachments?: ChatMediaAttachment[],
 ): Response {
   const encoder = new TextEncoder();
   const chunks = [
@@ -85,6 +91,9 @@ function createSseResponse(
     `data: ${JSON.stringify({ type: "text-start", id: "txt_1" })}\n\n`,
     `data: ${JSON.stringify({ type: "text-delta", id: "txt_1", delta: text })}\n\n`,
     `data: ${JSON.stringify({ type: "text-end", id: "txt_1" })}\n\n`,
+    ...(attachments && attachments.length > 0
+      ? [`data: ${JSON.stringify({ type: "data-media-attachments", data: attachments })}\n\n`]
+      : []),
     `data: ${JSON.stringify({ type: "data-ai-metadata", data: metadata })}\n\n`,
     `data: ${JSON.stringify({ type: "finish-step" })}\n\n`,
     `data: ${JSON.stringify({ type: "finish" })}\n\n`,
@@ -240,6 +249,8 @@ export async function handleD1ChatRequest(params: {
       lastReplyText?: string;
       lastProvider?: string;
       lastModel?: string;
+      lastAttachments?: ChatMediaAttachment[];
+      propertyMemory?: PropertyConversationMemory;
     };
 
     const nowIso = new Date().toISOString();
@@ -278,6 +289,7 @@ export async function handleD1ChatRequest(params: {
           d1RowsWritten: 0,
         },
         corsHeaders,
+        lead.lastAttachments,
       );
     }
 
@@ -337,17 +349,48 @@ export async function handleD1ChatRequest(params: {
   messages.push({ role: "user", content: userMessage });
   const recentMessages = messages.slice(-12);
 
-  // Check AI budget before calling Workers AI
+  // Hybrid Property & Media Retrieval (deterministic fast path, zero extra AI calls)
   let replyText = consultative.text;
   let providerName = "deterministic";
   let modelName = "consultative-engine";
   let latencyMs = 0;
   let neuronsEst = 0;
+  let responseAttachments: ChatMediaAttachment[] = [];
 
-  const aiDecision = await governor.checkAndReserveAI(
-    bizId,
-    Math.min(resolved.config.limits.messagesPerDay || 100, 100),
-  );
+  try {
+    const propRes = await retrievePropertyResponse({
+      db,
+      businessId: bizId,
+      message: userMessage,
+      memory: lead.propertyMemory,
+    });
+    lead.propertyMemory = propRes.updatedMemory;
+    if (propRes.matchedPropertyIds.length > 0) {
+      const prevIds = Array.isArray((lead.qualification as Record<string, unknown>).interestedPropertyIds)
+        ? ((lead.qualification as Record<string, unknown>).interestedPropertyIds as string[])
+        : [];
+      (lead.qualification as Record<string, unknown>).interestedPropertyIds = Array.from(
+        new Set([...prevIds, ...propRes.matchedPropertyIds]),
+      );
+    }
+    if (propRes.handled) {
+      replyText = propRes.replyText;
+      responseAttachments = propRes.attachments;
+      providerName = "deterministic-property-retrieval";
+      modelName = "hybrid-d1-retrieval";
+    }
+  } catch {
+    // Non-fatal: fall through to standard AI / consultative response
+  }
+
+  // Only invoke Workers AI if not already answered by deterministic property/media retrieval
+  const aiDecision =
+    responseAttachments.length === 0 && providerName !== "deterministic-property-retrieval"
+      ? await governor.checkAndReserveAI(
+          bizId,
+          Math.min(resolved.config.limits.messagesPerDay || 100, 100),
+        )
+      : { allowed: true, degradeToFallback: true };
   if (!aiDecision.degradeToFallback) {
     const started = Date.now();
     try {
@@ -401,12 +444,17 @@ ESCALATION_AND_BOOKING: If the customer asks for a human or specialist, acknowle
     }
   }
 
-  recentMessages.push({ role: "assistant", content: replyText });
+  recentMessages.push({
+    role: "assistant",
+    content: replyText,
+    ...(responseAttachments.length > 0 ? { attachments: responseAttachments } : {}),
+  } as unknown as ModelMessage);
   if (requestId) {
     lead.lastRequestId = requestId;
     lead.lastReplyText = replyText;
     lead.lastProvider = providerName;
     lead.lastModel = modelName;
+    lead.lastAttachments = responseAttachments;
   }
 
   await db
@@ -518,6 +566,7 @@ ESCALATION_AND_BOOKING: If the customer asks for a human or specialist, acknowle
       d1RowsWritten,
     },
     corsHeaders,
+    responseAttachments,
   );
   });
 }

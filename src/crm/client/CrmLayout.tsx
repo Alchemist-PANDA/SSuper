@@ -13,7 +13,7 @@ import {
   Buildings,
 } from "@phosphor-icons/react";
 
-export type CrmTab = "dashboard" | "leads" | "pipeline" | "tasks" | "analytics";
+export type CrmTab = "dashboard" | "leads" | "pipeline" | "properties" | "tasks" | "analytics";
 
 interface CrmLayoutProps {
   currentTab: CrmTab;
@@ -31,6 +31,7 @@ export function CrmLayout({ currentTab, onTabChange, children }: CrmLayoutProps)
     { id: "dashboard" as CrmTab, label: "Dashboard", icon: ChartPieSlice },
     { id: "leads" as CrmTab, label: "Leads Grid", icon: Table },
     { id: "pipeline" as CrmTab, label: "Sales Pipeline", icon: Kanban },
+    { id: "properties" as CrmTab, label: "Properties & Media", icon: Buildings },
     { id: "tasks" as CrmTab, label: "Follow-Ups & Tasks", icon: CheckSquare },
     { id: "analytics" as CrmTab, label: "Analytics", icon: ChartBar },
   ];

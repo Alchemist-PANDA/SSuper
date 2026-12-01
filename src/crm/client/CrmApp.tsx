@@ -8,6 +8,7 @@ import { CrmPipeline } from "./CrmPipeline";
 import { CrmTasks } from "./CrmTasks";
 import { CrmAnalytics } from "./CrmAnalytics";
 import { CrmLeadDetail } from "./CrmLeadDetail";
+import { CrmProperties } from "./CrmProperties";
 
 function CrmAppContent() {
   const { user, loading } = useCrm();
@@ -42,6 +43,7 @@ function CrmAppContent() {
       {currentTab === "pipeline" && (
         <CrmPipeline onSelectLead={(id) => setSelectedLeadId(id)} />
       )}
+      {currentTab === "properties" && <CrmProperties />}
       {currentTab === "tasks" && (
         <CrmTasks onSelectLead={(id) => setSelectedLeadId(id)} />
       )}

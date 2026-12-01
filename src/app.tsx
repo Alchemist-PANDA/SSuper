@@ -1,6 +1,7 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { BusinessConfig } from "./config/businessConfig";
 import { resolveTenantAliasFromPath, resolveTenantSessionEndpoint } from "./runtimeConfig";
+import type { ChatMediaAttachment } from "./property_retrieval";
 import {
   ArrowClockwise,
   Check,
@@ -425,6 +426,7 @@ function SalesChatScreen({
   const [inputValue, setInputValue] = useState("");
   const [persistedWelcome, setPersistedWelcome] = useState<string | null>(null);
   const [showPrivacy, setShowPrivacy] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; caption?: string } | null>(null);
 
   // Voice message state
   const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing" | "error">(
@@ -445,6 +447,7 @@ function SalesChatScreen({
     id: string;
     role: "user" | "assistant";
     parts: { type: "text"; text: string }[];
+    attachments?: ChatMediaAttachment[];
   };
 
   const [messages, setMessages] = useState<UiChatMessage[]>([]);
@@ -471,7 +474,7 @@ function SalesChatScreen({
       .then(async (res) => {
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as {
-          messages?: { role?: string; content?: string }[];
+          messages?: { role?: string; content?: string; attachments?: ChatMediaAttachment[] }[];
         };
         if (cancelled || !Array.isArray(data.messages)) return;
         setMessages(
@@ -481,6 +484,7 @@ function SalesChatScreen({
               id: `hist_${idx}`,
               role: m.role as "user" | "assistant",
               parts: [{ type: "text", text: m.content || "" }],
+              attachments: Array.isArray(m.attachments) ? m.attachments : undefined,
             })),
         );
       })
@@ -547,14 +551,21 @@ function SalesChatScreen({
         setStatus("streaming");
         const bodyText = await res.text();
         let replyText = "";
+        let replyAttachments: ChatMediaAttachment[] = [];
         for (const line of bodyText.split("\n")) {
           if (!line.startsWith("data: ")) continue;
           const payload = line.slice(6).trim();
           if (payload === "[DONE]") break;
           try {
-            const evt = JSON.parse(payload) as { type?: string; delta?: string };
+            const evt = JSON.parse(payload) as {
+              type?: string;
+              delta?: string;
+              data?: unknown;
+            };
             if (evt.type === "text-delta" && evt.delta) {
               replyText += evt.delta;
+            } else if (evt.type === "data-media-attachments" && Array.isArray(evt.data)) {
+              replyAttachments = evt.data as ChatMediaAttachment[];
             }
           } catch {
             // ignore non-JSON SSE lines
@@ -572,6 +583,7 @@ function SalesChatScreen({
                 text: replyText || "I received your message. How else can I assist you?",
               },
             ],
+            attachments: replyAttachments.length > 0 ? replyAttachments : undefined,
           },
         ]);
         setConnected(true);
@@ -813,6 +825,12 @@ function SalesChatScreen({
                 key={message.id || index}
                 speaker={message.role === "user" ? "user" : "assistant"}
                 text={text}
+                attachments={message.attachments}
+                bookingUrl={session.business.identity.bookingUrl}
+                onQuickPrompt={(prompt) => {
+                  if (!busy) sendMessage({ text: prompt });
+                }}
+                onPreviewImage={(img) => setLightboxImage(img)}
               />
             );
           })}
@@ -961,15 +979,291 @@ function SalesChatScreen({
           </dialog>
         </div>
       )}
+      {lightboxImage && (
+        <div
+          className="xanders-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxImage(null)}
+          style={{ zIndex: 1000, background: "rgba(2, 6, 23, 0.88)", padding: "16px" }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              maxWidth: "92vw",
+              maxHeight: "90vh",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: "10px",
+            }}
+          >
+            <img
+              src={lightboxImage.url}
+              alt={lightboxImage.caption || "Property preview"}
+              style={{ maxWidth: "100%", maxHeight: "80vh", borderRadius: "12px", objectFit: "contain" }}
+            />
+            {lightboxImage.caption && (
+              <div style={{ color: "#e2e8f0", fontSize: "13px", textAlign: "center" }}>
+                {lightboxImage.caption}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setLightboxImage(null)}
+              className="xanders-modal-done"
+            >
+              Close Preview
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function MessageBubble({ speaker, text }: { speaker: "user" | "assistant"; text: string }) {
+function MessageBubble({
+  speaker,
+  text,
+  attachments,
+  bookingUrl,
+  onQuickPrompt,
+  onPreviewImage,
+}: {
+  speaker: "user" | "assistant";
+  text: string;
+  attachments?: ChatMediaAttachment[];
+  bookingUrl?: string;
+  onQuickPrompt?: (prompt: string) => void;
+  onPreviewImage?: (img: { url: string; caption?: string }) => void;
+}) {
   return (
     <div className={`xanders-message ${speaker === "user" ? "outgoing" : "incoming"}`}>
       <div className="xanders-bubble">
         <p>{text}</p>
+
+        {speaker === "assistant" && attachments && attachments.length > 0 && (
+          <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "10px" }}>
+            {attachments.map((att, i) => {
+              if (att.type === "property_card") {
+                return (
+                  <div
+                    key={`card_${att.propertyId}_${i}`}
+                    style={{
+                      border: "1px solid rgba(148, 163, 184, 0.25)",
+                      borderRadius: "12px",
+                      padding: "10px 12px",
+                      background: "rgba(15, 23, 42, 0.45)",
+                      fontSize: "12px",
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: "13px", color: "#f8fafc" }}>
+                      {att.propertyName}
+                    </div>
+                    <div style={{ color: "#cbd5e1", marginTop: "2px" }}>
+                      {[att.location, att.priceLabel].filter(Boolean).join(" • ")}
+                    </div>
+                    {(att.bedrooms !== null && att.bedrooms !== undefined) ||
+                    (att.bathrooms !== null && att.bathrooms !== undefined) ? (
+                      <div style={{ color: "#94a3b8", marginTop: "2px" }}>
+                        {att.bedrooms !== null && att.bedrooms !== undefined ? `${att.bedrooms} Bed` : ""}{" "}
+                        {att.bathrooms !== null && att.bathrooms !== undefined ? `• ${att.bathrooms} Bath` : ""}
+                      </div>
+                    ) : null}
+                    {onQuickPrompt && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" }}>
+                        <button
+                          type="button"
+                          onClick={() => onQuickPrompt(`Show me more pictures of ${att.propertyName}`)}
+                          style={{
+                            fontSize: "11px",
+                            padding: "4px 8px",
+                            borderRadius: "6px",
+                            background: "rgba(56, 189, 248, 0.16)",
+                            border: "1px solid rgba(56, 189, 248, 0.35)",
+                            color: "#7dd3fc",
+                            cursor: "pointer",
+                          }}
+                        >
+                          View More Pictures
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onQuickPrompt(`Send video of ${att.propertyName}`)}
+                          style={{
+                            fontSize: "11px",
+                            padding: "4px 8px",
+                            borderRadius: "6px",
+                            background: "rgba(99, 102, 241, 0.16)",
+                            border: "1px solid rgba(99, 102, 241, 0.35)",
+                            color: "#a5b4fc",
+                            cursor: "pointer",
+                          }}
+                        >
+                          View Property Video
+                        </button>
+                        {bookingUrl ? (
+                          <a
+                            href={bookingUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              fontSize: "11px",
+                              padding: "4px 8px",
+                              borderRadius: "6px",
+                              background: "rgba(16, 185, 129, 0.16)",
+                              border: "1px solid rgba(16, 185, 129, 0.35)",
+                              color: "#6ee7b7",
+                              textDecoration: "none",
+                            }}
+                          >
+                            Book a Viewing
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onQuickPrompt(`I want to book a viewing for ${att.propertyName}`)}
+                            style={{
+                              fontSize: "11px",
+                              padding: "4px 8px",
+                              borderRadius: "6px",
+                              background: "rgba(16, 185, 129, 0.16)",
+                              border: "1px solid rgba(16, 185, 129, 0.35)",
+                              color: "#6ee7b7",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Book a Viewing
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onQuickPrompt(`I would like to speak with a sales representative about ${att.propertyName}`)}
+                          style={{
+                            fontSize: "11px",
+                            padding: "4px 8px",
+                            borderRadius: "6px",
+                            background: "rgba(148, 163, 184, 0.16)",
+                            border: "1px solid rgba(148, 163, 184, 0.35)",
+                            color: "#e2e8f0",
+                            cursor: "pointer",
+                          }}
+                        >
+                          Contact Sales
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (att.type === "image_gallery" && att.items && att.items.length > 0) {
+                return (
+                  <div
+                    key={`gal_${att.propertyId}_${i}`}
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))",
+                      gap: "6px",
+                    }}
+                  >
+                    {att.items.map((img) => (
+                      <button
+                        key={img.mediaId}
+                        type="button"
+                        onClick={() => onPreviewImage?.({ url: img.url, caption: img.caption })}
+                        style={{
+                          padding: 0,
+                          border: "1px solid rgba(148,163,184,0.25)",
+                          borderRadius: "8px",
+                          overflow: "hidden",
+                          background: "#020617",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <img
+                          src={img.thumbnailUrl || img.url}
+                          alt={img.caption || att.propertyName}
+                          loading="lazy"
+                          style={{ width: "100%", height: "90px", objectFit: "cover", display: "block" }}
+                        />
+                      </button>
+                    ))}
+                  </div>
+                );
+              }
+
+              if (att.type === "video" && att.url) {
+                return (
+                  <div key={`vid_${att.mediaId || i}`} style={{ borderRadius: "10px", overflow: "hidden" }}>
+                    <video
+                      src={att.url}
+                      controls
+                      preload="metadata"
+                      playsInline
+                      style={{ width: "100%", maxHeight: "240px", borderRadius: "10px", background: "#000" }}
+                    />
+                    {att.caption && (
+                      <div style={{ fontSize: "11px", color: "#cbd5e1", marginTop: "4px" }}>
+                        {att.caption}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if ((att.type === "floor_plan" || att.type === "brochure" || att.type === "document") && att.url) {
+                const isImg = att.mimeType?.startsWith("image/");
+                return isImg ? (
+                  <button
+                    key={`fp_${att.mediaId || i}`}
+                    type="button"
+                    onClick={() => onPreviewImage?.({ url: att.url!, caption: att.caption || att.filename })}
+                    style={{
+                      padding: 0,
+                      border: "1px solid rgba(148,163,184,0.25)",
+                      borderRadius: "8px",
+                      overflow: "hidden",
+                      cursor: "pointer",
+                      background: "#020617",
+                    }}
+                  >
+                    <img
+                      src={att.url}
+                      alt={att.caption || att.filename || "Floor plan"}
+                      loading="lazy"
+                      style={{ width: "100%", maxHeight: "200px", objectFit: "contain", display: "block" }}
+                    />
+                  </button>
+                ) : (
+                  <a
+                    key={`doc_${att.mediaId || i}`}
+                    href={att.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download={att.filename}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid rgba(148, 163, 184, 0.3)",
+                      background: "rgba(15, 23, 42, 0.5)",
+                      color: "#7dd3fc",
+                      fontSize: "12px",
+                      textDecoration: "none",
+                    }}
+                  >
+                    <span>📄 {att.caption || att.filename || "Download Document"}</span>
+                    <span style={{ fontSize: "11px", color: "#94a3b8" }}>Open / PDF</span>
+                  </a>
+                );
+              }
+              return null;
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

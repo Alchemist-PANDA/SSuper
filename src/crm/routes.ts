@@ -9,6 +9,15 @@ import { CrmAuthService, hasPermission, sha256, verifyPassword, type CrmRole, ty
 import { CrmDataService } from "./data";
 import { CRM_MIGRATION_SQL, parseMigrationStatements } from "./schema";
 import type { D1Like } from "../tenant_registry";
+import { PropertyMediaService, suggestMediaTags } from "../property_retrieval";
+import { ResourceGovernor } from "../resource_governor";
+import {
+  buildPropertyMediaKey,
+  serveR2MediaWithRange,
+  validateExternalMediaUrl,
+  validateMediaUpload,
+  type R2BucketLike,
+} from "../media_storage";
 
 /** Constant-time string comparison */
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -63,6 +72,7 @@ interface CrmRouteContext {
   url: URL;
   corsHeaders: Record<string, string>;
   adminToken?: string;
+  mediaBucket?: R2BucketLike;
 }
 
 interface AuthenticatedContext extends CrmRouteContext {
@@ -706,6 +716,286 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       .bind(targetBiz)
       .all<Record<string, unknown>>();
     return json(results || []);
+  }
+
+  // ---- Property & Media Library ----
+  if (url.pathname === "/api/crm/media/usage" && request.method === "GET") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.read")) return error("Forbidden", 403);
+    const governor = new ResourceGovernor(db);
+    const usage = await governor.getMediaUsageSummary(targetBiz);
+    return json({
+      ...usage,
+      r2Enabled: Boolean(ctx.mediaBucket),
+    });
+  }
+
+  if (url.pathname === "/api/crm/properties" && request.method === "GET") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.read")) return error("Forbidden", 403);
+    const propSvc = new PropertyMediaService(db);
+    const publishStatus = url.searchParams.get("status") || "all";
+    const search = url.searchParams.get("search") || undefined;
+    const properties = await propSvc.listProperties(targetBiz, { publishStatus, search });
+    // Attach media counts & cover preview
+    const enriched = await Promise.all(
+      properties.map(async (p) => {
+        const media = await propSvc.listMediaForProperty(targetBiz, p.id, false);
+        return { ...p, mediaCount: media.length, media };
+      }),
+    );
+    return json({ properties: enriched });
+  }
+
+  if (url.pathname === "/api/crm/properties" && request.method === "POST") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body.name !== "string" || body.name.trim().length < 2) {
+      return error("Property name must be at least 2 characters", 400);
+    }
+    const propSvc = new PropertyMediaService(db);
+    const created = await propSvc.createProperty(targetBiz, {
+      name: body.name,
+      aliases: Array.isArray(body.aliases) ? body.aliases.map(String) : [],
+      keywords: Array.isArray(body.keywords) ? body.keywords.map(String) : [],
+      description: typeof body.description === "string" ? body.description : "",
+      location: typeof body.location === "string" ? body.location : "",
+      address: typeof body.address === "string" ? body.address : "",
+      propertyType: typeof body.propertyType === "string" ? body.propertyType : "residential",
+      price: typeof body.price === "number" && Number.isFinite(body.price) ? body.price : null,
+      currency: typeof body.currency === "string" ? body.currency : "USD",
+      bedrooms: typeof body.bedrooms === "number" ? body.bedrooms : null,
+      bathrooms: typeof body.bathrooms === "number" ? body.bathrooms : null,
+      areaSqft: typeof body.areaSqft === "number" ? body.areaSqft : null,
+      amenities: Array.isArray(body.amenities) ? body.amenities.map(String) : [],
+      availabilityStatus: (body.availabilityStatus as "available") || "available",
+      publishStatus: (body.publishStatus as "published") || "published",
+    });
+    return json({ property: created }, 201);
+  }
+
+  const propMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)$/);
+  if (propMatch) {
+    const propertyId = propMatch[1];
+    const propSvc = new PropertyMediaService(db);
+    if (request.method === "GET") {
+      if (!hasPermission(user.role as CrmRole, "crm.leads.read")) return error("Forbidden", 403);
+      const property = await propSvc.getProperty(targetBiz, propertyId);
+      if (!property) return error("Property not found", 404);
+      const media = await propSvc.listMediaForProperty(targetBiz, propertyId, false);
+      return json({ property, media });
+    }
+    if (request.method === "PUT") {
+      if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) return error("Invalid JSON body", 400);
+      const updated = await propSvc.updateProperty(targetBiz, propertyId, body as never);
+      if (!updated) return error("Property not found", 404);
+      return json({ property: updated });
+    }
+    if (request.method === "DELETE") {
+      if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+      const existingMedia = await propSvc.listMediaForProperty(targetBiz, propertyId, false);
+      let freedBytes = 0;
+      for (const m of existingMedia) {
+        if (m.storageKind === "r2" && m.r2ObjectKey) {
+          if (ctx.mediaBucket) await ctx.mediaBucket.delete(m.r2ObjectKey).catch(() => undefined);
+          freedBytes += m.fileSize;
+        }
+      }
+      const deleted = await propSvc.deleteProperty(targetBiz, propertyId);
+      if (!deleted) return error("Property not found", 404);
+      if (freedBytes > 0) {
+        await new ResourceGovernor(db).releaseMediaStorage(targetBiz, 0, freedBytes);
+      }
+      return json({ deleted: true });
+    }
+  }
+
+  const propUploadMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)\/media\/upload$/);
+  if (propUploadMatch && request.method === "POST") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+    if (!ctx.mediaBucket) {
+      return json(
+        {
+          error: "Cloudflare R2 is not enabled on this account yet. Use approved external media URLs or enable R2 in the Cloudflare Dashboard.",
+          code: "r2_not_enabled",
+        },
+        503,
+      );
+    }
+    const propertyId = propUploadMatch[1];
+    const propSvc = new PropertyMediaService(db);
+    const property = await propSvc.getProperty(targetBiz, propertyId);
+    if (!property) return error("Property not found", 404);
+
+    const formData = await request.formData().catch(() => null);
+    if (!formData) return error("Expected multipart/form-data upload", 400);
+    const file = formData.get("file");
+    if (!file || typeof file === "string") return error("Missing file field", 400);
+
+    const fileObj = file as unknown as File;
+    const arrayBuf = await fileObj.arrayBuffer();
+    const bytes = new Uint8Array(arrayBuf);
+    const caption = String(formData.get("caption") || "");
+    const rawTags = String(formData.get("tags") || "");
+    const requestedType = String(formData.get("mediaType") || "");
+    const isCustomerVisible = String(formData.get("isCustomerVisible") || "true") !== "false";
+
+    const validation = validateMediaUpload({
+      filename: fileObj.name || "upload",
+      mimeType: fileObj.type || "application/octet-stream",
+      bytes,
+      requestedMediaType: requestedType,
+    });
+    if (!validation.valid) {
+      return error(validation.error || "Invalid media file", 400);
+    }
+
+    const governor = new ResourceGovernor(db);
+    const reservation = await governor.reserveMediaStorage(targetBiz, bytes.byteLength, 1);
+    if (!reservation.allowed) {
+      return error(reservation.reason || "Media storage quota exceeded", 429);
+    }
+
+    const mediaId = `med_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const objectKey = buildPropertyMediaKey(targetBiz, propertyId, mediaId, validation.ext);
+
+    try {
+      await ctx.mediaBucket.put(objectKey, bytes, {
+        httpMetadata: { contentType: fileObj.type },
+        customMetadata: { businessId: targetBiz, propertyId, mediaId },
+      });
+      await governor.commitMediaStorage(targetBiz, bytes.byteLength, bytes.byteLength);
+    } catch {
+      await governor.releaseMediaStorage(targetBiz, bytes.byteLength, 0);
+      await ctx.mediaBucket.delete(objectKey).catch(() => undefined);
+      return error("Failed to store media object in R2", 500);
+    }
+
+    const parsedTags = rawTags
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const finalTags =
+      parsedTags.length > 0
+        ? parsedTags
+        : suggestMediaTags(validation.sanitizedFilename, caption, validation.normalizedKind);
+
+    const media = await propSvc.addMediaRecord({
+      id: mediaId,
+      businessId: targetBiz,
+      propertyId,
+      mediaType: validation.normalizedKind,
+      storageKind: "r2",
+      r2ObjectKey: objectKey,
+      filename: validation.sanitizedFilename,
+      caption,
+      tags: finalTags,
+      mimeType: fileObj.type,
+      fileSize: bytes.byteLength,
+      isCustomerVisible,
+    });
+
+    return json({ media }, 201);
+  }
+
+  const propExtMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)\/media\/external$/);
+  if (propExtMatch && request.method === "POST") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+    const propertyId = propExtMatch[1];
+    const propSvc = new PropertyMediaService(db);
+    const property = await propSvc.getProperty(targetBiz, propertyId);
+    if (!property) return error("Property not found", 404);
+
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body.url !== "string") return error("External url is required", 400);
+    const urlCheck = validateExternalMediaUrl(body.url);
+    if (!urlCheck.valid || !urlCheck.normalized) {
+      return error(urlCheck.error || "Invalid external URL", 400);
+    }
+
+    const mediaType = (
+      typeof body.mediaType === "string" &&
+      ["image", "video", "document", "floor_plan", "brochure"].includes(body.mediaType)
+        ? body.mediaType
+        : "image"
+    ) as "image" | "video" | "document" | "floor_plan" | "brochure";
+    const filename = typeof body.filename === "string" && body.filename.trim()
+      ? body.filename.trim().slice(0, 120)
+      : urlCheck.normalized.split("/").pop()?.split("?")[0] || "external-media";
+    const caption = typeof body.caption === "string" ? body.caption : "";
+    const tags = Array.isArray(body.tags) ? body.tags.map(String) : suggestMediaTags(filename, caption, mediaType);
+
+    const media = await propSvc.addMediaRecord({
+      businessId: targetBiz,
+      propertyId,
+      mediaType,
+      storageKind: "external",
+      externalUrl: urlCheck.normalized,
+      filename,
+      caption,
+      tags,
+      mimeType:
+        mediaType === "video"
+          ? "video/mp4"
+          : mediaType === "document" || mediaType === "brochure"
+            ? "application/pdf"
+            : "image/webp",
+      fileSize: 0,
+      isCustomerVisible: body.isCustomerVisible !== false,
+    });
+    return json({ media }, 201);
+  }
+
+  const propReorderMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)\/media\/reorder$/);
+  if (propReorderMatch && request.method === "POST") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+    const body = (await request.json().catch(() => null)) as { orderedIds?: string[] } | null;
+    if (!body || !Array.isArray(body.orderedIds)) return error("orderedIds array required", 400);
+    await new PropertyMediaService(db).reorderMedia(targetBiz, propReorderMatch[1], body.orderedIds);
+    return json({ reordered: true });
+  }
+
+  const mediaFileMatch = url.pathname.match(/^\/api\/crm\/media\/([^/]+)\/file$/);
+  if (mediaFileMatch && request.method === "GET") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.read")) return error("Forbidden", 403);
+    const media = await new PropertyMediaService(db).getMediaRecord(targetBiz, mediaFileMatch[1]);
+    if (!media) return error("Media not found", 404);
+    if (media.storageKind === "external" && media.externalUrl) {
+      return Response.redirect(media.externalUrl, 302);
+    }
+    if (!ctx.mediaBucket || !media.r2ObjectKey) return error("Media storage unavailable", 503);
+    return serveR2MediaWithRange(ctx.mediaBucket, media.r2ObjectKey, request, {
+      mimeType: media.mimeType,
+      filename: media.filename,
+      isCustomerVisible: false,
+      corsHeaders,
+    });
+  }
+
+  const mediaItemMatch = url.pathname.match(/^\/api\/crm\/media\/([^/]+)$/);
+  if (mediaItemMatch) {
+    const mediaId = mediaItemMatch[1];
+    const propSvc = new PropertyMediaService(db);
+    if (request.method === "PATCH") {
+      if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) return error("Invalid JSON body", 400);
+      const updated = await propSvc.updateMediaRecord(targetBiz, mediaId, body as never);
+      if (!updated) return error("Media not found", 404);
+      return json({ media: updated });
+    }
+    if (request.method === "DELETE") {
+      if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+      const deleted = await propSvc.deleteMediaRecord(targetBiz, mediaId);
+      if (!deleted) return error("Media not found", 404);
+      if (deleted.storageKind === "r2" && deleted.r2ObjectKey) {
+        if (ctx.mediaBucket) await ctx.mediaBucket.delete(deleted.r2ObjectKey).catch(() => undefined);
+        if (deleted.fileSize > 0) {
+          await new ResourceGovernor(db).releaseMediaStorage(targetBiz, 0, deleted.fileSize);
+        }
+      }
+      return json({ deleted: true });
+    }
   }
 
   return null; // Route not matched

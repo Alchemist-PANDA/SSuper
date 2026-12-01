@@ -36,6 +36,8 @@ import { CrmDataService } from "./crm/data";
 import { CrmAuthService, type CrmRole, verifyPassword } from "./crm/auth";
 import { ResourceGovernor } from "./resource_governor";
 import { handleD1ChatRequest, handleD1ChatHistory } from "./d1_chat";
+import { PropertyMediaService } from "./property_retrieval";
+import { serveR2MediaWithRange, type R2BucketLike } from "./media_storage";
 
 const UNIVERSAL_SAFETY_CONSTRAINTS = `
 CONDUCT AND SAFETY:
@@ -57,6 +59,7 @@ export interface Env extends RuntimeEnv {
   CF_ACCESS_AUD?: string;
   DB?: D1Like;
   ASSETS?: Fetcher;
+  PROPERTY_MEDIA_BUCKET?: R2BucketLike;
 }
 
 interface LeadRow {
@@ -1152,6 +1155,7 @@ export default {
         url,
         corsHeaders,
         adminToken: env.ADMIN_TOKEN,
+        mediaBucket: env.PROPERTY_MEDIA_BUCKET,
       });
       if (crmResponse) return crmResponse;
     }
@@ -1957,6 +1961,51 @@ export default {
         await coordinator.retryCRM();
       }
       return Response.json(await coordinator.crmMetrics());
+    }
+
+    // ==========================================
+    // DATA PLANE: Tenant-Scoped Public Property Media Serving
+    // GET /api/b/:idOrSlug/media/:mediaId (HTTP Range + Strict Auth/Publish Checks)
+    // ==========================================
+    const publicMediaMatch = url.pathname.match(/^\/api\/b\/([^/]+)\/media\/([^/]+)$/);
+    if (publicMediaMatch && request.method === "GET") {
+      if (!env.DB) return new Response("Database unavailable", { status: 503, headers: corsHeaders });
+      const [, idOrSlug, mediaId] = publicMediaMatch;
+      const resolved = await getRegistry(env).resolveTenant(idOrSlug);
+      if (!resolved || resolved.summary.status !== "active") {
+        return new Response("Not found", { status: 404, headers: corsHeaders });
+      }
+      const propSvc = new PropertyMediaService(env.DB);
+      const media = await propSvc.getMediaRecord(resolved.summary.id, mediaId);
+      if (!media || !media.isCustomerVisible) {
+        return new Response("Not found", { status: 404, headers: corsHeaders });
+      }
+      const property = await propSvc.getProperty(resolved.summary.id, media.propertyId);
+      if (!property || property.publishStatus !== "published") {
+        return new Response("Not found", { status: 404, headers: corsHeaders });
+      }
+      if (media.storageKind === "external" && media.externalUrl) {
+        return Response.redirect(media.externalUrl, 302);
+      }
+      if (!env.PROPERTY_MEDIA_BUCKET || !media.r2ObjectKey) {
+        return new Response("Media storage unavailable", { status: 503, headers: corsHeaders });
+      }
+      const readAllowed = await new ResourceGovernor(env.DB).checkAndRecordMediaRead(
+        resolved.summary.id,
+        1,
+      );
+      if (!readAllowed.allowed) {
+        return new Response(readAllowed.reason || "Media read quota reached", {
+          status: 429,
+          headers: corsHeaders,
+        });
+      }
+      return serveR2MediaWithRange(env.PROPERTY_MEDIA_BUCKET, media.r2ObjectKey, request, {
+        mimeType: media.mimeType,
+        filename: media.filename,
+        isCustomerVisible: true,
+        corsHeaders,
+      });
     }
 
     // ==========================================

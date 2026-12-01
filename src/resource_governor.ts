@@ -35,6 +35,28 @@ export const GOVERNOR_SAFETY_CAPS = {
   warningThresholdRatio: 0.8,
 } as const;
 
+export const MEDIA_QUOTA_CAPS = {
+  accountMaxBytes: 8 * 1024 * 1024 * 1024, // 8 GB aggregate ceiling (under 10 GB R2 free tier)
+  perBusinessMaxBytes: 800 * 1024 * 1024, // 800 MB default per business
+  accountClassAOpsPerMonth: 500_000, // 50% of 1M/month R2 Class A free tier
+  accountClassBOpsPerMonth: 5_000_000, // 50% of 10M/month R2 Class B free tier
+  maxImageBytes: 2 * 1024 * 1024, // 2 MB compressed image ceiling
+  maxVideoBytes: 15 * 1024 * 1024, // 15 MB video upload ceiling
+  maxDocumentBytes: 10 * 1024 * 1024, // 10 MB PDF/brochure ceiling
+} as const;
+
+export const MEDIA_STORAGE_USAGE_SQL = `
+CREATE TABLE IF NOT EXISTS media_storage_usage (
+  scope TEXT PRIMARY KEY,
+  used_bytes INTEGER NOT NULL DEFAULT 0,
+  reserved_bytes INTEGER NOT NULL DEFAULT 0,
+  class_a_ops_month INTEGER NOT NULL DEFAULT 0,
+  class_b_ops_month INTEGER NOT NULL DEFAULT 0,
+  month_utc TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`;
+
 export interface DailyUsageBucket {
   dateUtc: string;
   scope: string; // "__account__" or businessId
@@ -473,6 +495,266 @@ export class ResourceGovernor {
         maxAiConversationsPerTenantPerDay: Math.floor(maxAiConvsAccount / divisor),
         totalMessagesWithFallbackPerDay: GOVERNOR_SAFETY_CAPS.perTenantMessagesPerDay * divisor,
       },
+    };
+  }
+
+  private mediaSchemaReady = false;
+
+  private async ensureMediaUsageRow(scope: string, monthUtc: string): Promise<void> {
+    if (!this.db) return;
+    if (!this.mediaSchemaReady) {
+      await this.db.prepare(MEDIA_STORAGE_USAGE_SQL.trim()).run();
+      this.mediaSchemaReady = true;
+    }
+    const now = new Date().toISOString();
+    await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO media_storage_usage (scope, used_bytes, reserved_bytes, class_a_ops_month, class_b_ops_month, month_utc, updated_at)
+         VALUES (?, 0, 0, 0, 0, ?, ?)`,
+      )
+      .bind(scope, monthUtc, now)
+      .run();
+
+    // Reset monthly Class A/B counters when UTC month rolls over
+    await this.db
+      .prepare(
+        `UPDATE media_storage_usage
+         SET class_a_ops_month = 0, class_b_ops_month = 0, month_utc = ?, updated_at = ?
+         WHERE scope = ? AND month_utc != ?`,
+      )
+      .bind(monthUtc, now, scope, monthUtc)
+      .run();
+  }
+
+  /**
+   * Atomically reserves storage bytes and Class A ops for concurrent uploads.
+   * Fails closed if DB is unavailable or either tenant or account ceiling would be exceeded.
+   */
+  async reserveMediaStorage(
+    businessId: string,
+    bytes: number,
+    classAOps = 1,
+    perBusinessCeilingBytes: number = MEDIA_QUOTA_CAPS.perBusinessMaxBytes,
+  ): Promise<{ allowed: boolean; reason?: string }> {
+    if (!this.db) {
+      return { allowed: false, reason: "Quota accounting database unavailable (fail closed)." };
+    }
+    if (bytes < 0 || !Number.isFinite(bytes)) {
+      return { allowed: false, reason: "Invalid upload byte size." };
+    }
+    const monthUtc = new Date().toISOString().slice(0, 7);
+    const now = new Date().toISOString();
+
+    await this.ensureMediaUsageRow("__account__", monthUtc);
+    await this.ensureMediaUsageRow(businessId, monthUtc);
+
+    // Atomic conditional UPDATE for tenant scope
+    const tenantRes = await this.db
+      .prepare(
+        `UPDATE media_storage_usage
+         SET reserved_bytes = reserved_bytes + ?, class_a_ops_month = class_a_ops_month + ?, updated_at = ?
+         WHERE scope = ?
+           AND (used_bytes + reserved_bytes + ?) <= ?`,
+      )
+      .bind(bytes, classAOps, now, businessId, bytes, perBusinessCeilingBytes)
+      .run();
+
+    const tenantChanges = Number(
+      (tenantRes.meta as { changes?: number } | undefined)?.changes ?? 0,
+    );
+    if (tenantChanges === 0) {
+      return {
+        allowed: false,
+        reason: `Business media storage quota (${Math.round(perBusinessCeilingBytes / (1024 * 1024))} MB) exceeded.`,
+      };
+    }
+
+    // Atomic conditional UPDATE for account-wide scope
+    const accountRes = await this.db
+      .prepare(
+        `UPDATE media_storage_usage
+         SET reserved_bytes = reserved_bytes + ?, class_a_ops_month = class_a_ops_month + ?, updated_at = ?
+         WHERE scope = '__account__'
+           AND (used_bytes + reserved_bytes + ?) <= ?
+           AND (class_a_ops_month + ?) <= ?`,
+      )
+      .bind(
+        bytes,
+        classAOps,
+        now,
+        bytes,
+        MEDIA_QUOTA_CAPS.accountMaxBytes,
+        classAOps,
+        MEDIA_QUOTA_CAPS.accountClassAOpsPerMonth,
+      )
+      .run();
+
+    const accountChanges = Number(
+      (accountRes.meta as { changes?: number } | undefined)?.changes ?? 0,
+    );
+    if (accountChanges === 0) {
+      // Roll back tenant reservation
+      await this.db
+        .prepare(
+          `UPDATE media_storage_usage
+           SET reserved_bytes = MAX(0, reserved_bytes - ?), class_a_ops_month = MAX(0, class_a_ops_month - ?), updated_at = ?
+           WHERE scope = ?`,
+        )
+        .bind(bytes, classAOps, now, businessId)
+        .run();
+      return {
+        allowed: false,
+        reason: "Platform-wide R2 storage or Class A monthly operation budget reached.",
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  async commitMediaStorage(
+    businessId: string,
+    reservedBytes: number,
+    actualBytes: number,
+  ): Promise<void> {
+    if (!this.db) return;
+    const now = new Date().toISOString();
+    for (const scope of [businessId, "__account__"]) {
+      await this.db
+        .prepare(
+          `UPDATE media_storage_usage
+           SET reserved_bytes = MAX(0, reserved_bytes - ?),
+               used_bytes = used_bytes + ?,
+               updated_at = ?
+           WHERE scope = ?`,
+        )
+        .bind(reservedBytes, actualBytes, now, scope)
+        .run();
+    }
+  }
+
+  async releaseMediaStorage(
+    businessId: string,
+    reservedBytes: number,
+    deletedUsedBytes = 0,
+  ): Promise<void> {
+    if (!this.db) return;
+    const now = new Date().toISOString();
+    for (const scope of [businessId, "__account__"]) {
+      await this.db
+        .prepare(
+          `UPDATE media_storage_usage
+           SET reserved_bytes = MAX(0, reserved_bytes - ?),
+               used_bytes = MAX(0, used_bytes - ?),
+               updated_at = ?
+           WHERE scope = ?`,
+        )
+        .bind(reservedBytes, deletedUsedBytes, now, scope)
+        .run();
+    }
+  }
+
+  async checkAndRecordMediaRead(
+    businessId: string,
+    classBOps = 1,
+  ): Promise<{ allowed: boolean; reason?: string }> {
+    if (!this.db) {
+      return { allowed: false, reason: "Quota accounting database unavailable." };
+    }
+    const monthUtc = new Date().toISOString().slice(0, 7);
+    const now = new Date().toISOString();
+    await this.ensureMediaUsageRow("__account__", monthUtc);
+    await this.ensureMediaUsageRow(businessId, monthUtc);
+
+    const accRes = await this.db
+      .prepare(
+        `UPDATE media_storage_usage
+         SET class_b_ops_month = class_b_ops_month + ?, updated_at = ?
+         WHERE scope = '__account__' AND (class_b_ops_month + ?) <= ?`,
+      )
+      .bind(classBOps, now, classBOps, MEDIA_QUOTA_CAPS.accountClassBOpsPerMonth)
+      .run();
+
+    const changes = Number((accRes.meta as { changes?: number } | undefined)?.changes ?? 0);
+    if (changes === 0) {
+      return { allowed: false, reason: "Platform R2 Class B monthly read budget reached." };
+    }
+
+    await this.db
+      .prepare(
+        `UPDATE media_storage_usage
+         SET class_b_ops_month = class_b_ops_month + ?, updated_at = ?
+         WHERE scope = ?`,
+      )
+      .bind(classBOps, now, businessId)
+      .run();
+
+    return { allowed: true };
+  }
+
+  async getMediaUsageSummary(businessId: string): Promise<{
+    usedBytes: number;
+    reservedBytes: number;
+    maxBytes: number;
+    remainingBytes: number;
+    accountUsedBytes: number;
+    accountMaxBytes: number;
+    classAOpsMonth: number;
+    classBOpsMonth: number;
+    maxClassAOpsMonth: number;
+    maxClassBOpsMonth: number;
+  }> {
+    if (!this.db) {
+      return {
+        usedBytes: 0,
+        reservedBytes: 0,
+        maxBytes: MEDIA_QUOTA_CAPS.perBusinessMaxBytes,
+        remainingBytes: MEDIA_QUOTA_CAPS.perBusinessMaxBytes,
+        accountUsedBytes: 0,
+        accountMaxBytes: MEDIA_QUOTA_CAPS.accountMaxBytes,
+        classAOpsMonth: 0,
+        classBOpsMonth: 0,
+        maxClassAOpsMonth: MEDIA_QUOTA_CAPS.accountClassAOpsPerMonth,
+        maxClassBOpsMonth: MEDIA_QUOTA_CAPS.accountClassBOpsPerMonth,
+      };
+    }
+    const monthUtc = new Date().toISOString().slice(0, 7);
+    await this.ensureMediaUsageRow("__account__", monthUtc);
+    await this.ensureMediaUsageRow(businessId, monthUtc);
+
+    const [bizRow, accRow] = await Promise.all([
+      this.db
+        .prepare("SELECT used_bytes, reserved_bytes FROM media_storage_usage WHERE scope = ?")
+        .bind(businessId)
+        .first<{ used_bytes: number; reserved_bytes: number }>(),
+      this.db
+        .prepare(
+          "SELECT used_bytes, reserved_bytes, class_a_ops_month, class_b_ops_month FROM media_storage_usage WHERE scope = '__account__'",
+        )
+        .first<{
+          used_bytes: number;
+          reserved_bytes: number;
+          class_a_ops_month: number;
+          class_b_ops_month: number;
+        }>(),
+    ]);
+
+    const usedBytes = Number(bizRow?.used_bytes || 0);
+    const reservedBytes = Number(bizRow?.reserved_bytes || 0);
+    const accountUsedBytes = Number(accRow?.used_bytes || 0) + Number(accRow?.reserved_bytes || 0);
+    const tenantRemaining = Math.max(0, MEDIA_QUOTA_CAPS.perBusinessMaxBytes - usedBytes - reservedBytes);
+    const accountRemaining = Math.max(0, MEDIA_QUOTA_CAPS.accountMaxBytes - accountUsedBytes);
+
+    return {
+      usedBytes,
+      reservedBytes,
+      maxBytes: MEDIA_QUOTA_CAPS.perBusinessMaxBytes,
+      remainingBytes: Math.min(tenantRemaining, accountRemaining),
+      accountUsedBytes,
+      accountMaxBytes: MEDIA_QUOTA_CAPS.accountMaxBytes,
+      classAOpsMonth: Number(accRow?.class_a_ops_month || 0),
+      classBOpsMonth: Number(accRow?.class_b_ops_month || 0),
+      maxClassAOpsMonth: MEDIA_QUOTA_CAPS.accountClassAOpsPerMonth,
+      maxClassBOpsMonth: MEDIA_QUOTA_CAPS.accountClassBOpsPerMonth,
     };
   }
 }
