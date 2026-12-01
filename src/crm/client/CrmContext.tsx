@@ -106,6 +106,7 @@ export function CrmProvider({ children }: { children: React.ReactNode }) {
         const data = (await res.json()) as { user: CrmUser; csrfToken: string };
         setUser(data.user);
         setCsrfToken(data.csrfToken);
+        await checkAuth();
         return { success: true };
       }
       const err = (await res.json()) as { error?: string };
