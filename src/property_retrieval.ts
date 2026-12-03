@@ -90,7 +90,12 @@ export interface ChatMediaAttachment {
   priceLabel?: string;
   bedrooms?: number | null;
   bathrooms?: number | null;
+  areaSqft?: number | null;
   availabilityStatus?: string;
+  coverUrl?: string;
+  hasVideo?: boolean;
+  hasBrochure?: boolean;
+  hasMorePhotos?: boolean;
   mediaId?: string;
   url?: string;
   mimeType?: string;
@@ -603,6 +608,7 @@ interface ParsedQueryIntent {
   wantsAllInfo: boolean;
   wantsMore: boolean;
   wantsCost: boolean;
+  wantsSpecs: boolean;
   wantsVisit: boolean;
   requestedTags: MediaTagCategory[];
   ordinalIndex: number | null; // 0-based (first=0, second=1, third=2)
@@ -630,7 +636,12 @@ export function parsePropertyQueryIntent(message: string): ParsedQueryIntent {
   );
   const wantsMore = /\b(more\s+(pics|pictures|photos|images)|more\b)\b/.test(norm);
   const wantsCost = /\b(how much|price|cost|kitne|qeemat)\b/.test(norm);
-  const wantsVisit = /\b(visit|viewing|tour|book.*viewing|schedule.*visit)\b/.test(norm);
+  const wantsSpecs = /\b(how many|bedroom|bedrooms|bhk|bathroom|bathrooms|bath|area|sqft|sq\s*ft|square\s*feet|size|where\s+is|location)\b/.test(
+    norm,
+  );
+  const wantsVisit = /\b(visit|viewing|tour|book.*viewing|schedule.*visit|arrange.*viewing|arrange.*visit|site\s+visit|appointment)\b/.test(
+    norm,
+  );
 
   const requestedTags: MediaTagCategory[] = [];
   for (const rule of TAG_FILENAME_RULES) {
@@ -689,6 +700,7 @@ export function parsePropertyQueryIntent(message: string): ParsedQueryIntent {
     wantsAllInfo,
     wantsMore,
     wantsCost,
+    wantsSpecs,
     wantsVisit,
     requestedTags,
     ordinalIndex,
@@ -777,6 +789,7 @@ const GENERIC_TYPE_OR_SPEC_TOKENS = new Set([
   "naksha", "tasveerein", "tasveer", "qeemat", "kitni", "mujhe", "mein", "dikhao", "bhejo", "chahiye",
   "any", "does", "much", "cost", "price", "have", "has", "which", "available",
   "suggest", "family", "recommend", "best", "good", "great", "nice", "luxury", "sale", "here", "buy", "rent", "looking",
+  "how", "many", "area", "sqft", "size", "location", "where", "about", "what", "tell",
 ]);
 
 function hasSpecificPropertyMatch(prop: PropertyRecord, intent: ParsedPropertyQueryIntent): boolean {
@@ -946,9 +959,9 @@ export async function retrievePropertyResponse(params: {
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score);
 
-    // Contextual pronoun precedence: keep currentPropertyId unless another property explicitly matches by name/alias (score >= 80)
+    // Contextual pronoun or active property follow-up precedence: keep currentPropertyId unless another property explicitly matches by name/alias (score >= 80)
     if (
-      intent.hasContextualPronoun &&
+      (intent.hasContextualPronoun || intent.wantsCost || intent.wantsSpecs) &&
       memory.currentPropertyId &&
       (!scored[0] || scored[0].score < 80)
     ) {
@@ -1063,6 +1076,11 @@ export async function retrievePropertyResponse(params: {
     };
   }
 
+  const wasAlreadyActiveProperty =
+    Boolean(memory.currentPropertyId) &&
+    targetProperties.length === 1 &&
+    memory.currentPropertyId === targetProperties[0].id;
+
   // Update conversation property memory
   memory.currentPropertyId = targetProperties[0].id;
   memory.recentPropertyIds = targetProperties.map((p) => p.id);
@@ -1071,23 +1089,30 @@ export async function retrievePropertyResponse(params: {
   const attachments: ChatMediaAttachment[] = [];
   const replyLines: string[] = [];
 
+  const hasExplicitMediaFlag =
+    intent.wantsImages ||
+    intent.wantsVideo ||
+    intent.wantsFloorPlan ||
+    intent.wantsBrochure ||
+    intent.wantsAllInfo ||
+    intent.wantsMore ||
+    intent.requestedTags.length > 0;
+
+  // Focused viewing-only request: route to unified appointment flow while preserving active property memory
+  if (targetProperties.length === 1 && intent.wantsVisit && !hasExplicitMediaFlag && !intent.wantsCost && !intent.wantsSpecs) {
+    return {
+      handled: false,
+      replyText: "",
+      attachments: [],
+      updatedMemory: memory,
+      matchedPropertyIds: [targetProperties[0].id],
+    };
+  }
+
   for (const prop of targetProperties) {
     const mediaList = await service.listMediaForProperty(params.businessId, prop.id, true);
     const priceLabel =
       prop.price !== null ? `${prop.currency} ${prop.price.toLocaleString()}` : "Price on request";
-
-    // Always include a grounded property card
-    attachments.push({
-      type: "property_card",
-      propertyId: prop.id,
-      propertyName: prop.name,
-      location: prop.location || prop.address,
-      priceLabel,
-      bedrooms: prop.bedrooms,
-      bathrooms: prop.bathrooms,
-      availabilityStatus: prop.availabilityStatus,
-      caption: prop.description,
-    });
 
     const images = mediaList.filter((m) => m.mediaType === "image");
     const videos = mediaList.filter((m) => m.mediaType === "video");
@@ -1095,6 +1120,68 @@ export async function retrievePropertyResponse(params: {
     const brochures = mediaList.filter(
       (m) => m.mediaType === "brochure" || m.mediaType === "document" || m.tags.includes("brochure"),
     );
+
+    // Focused single-property price question (no redundant card/gallery)
+    if (targetProperties.length === 1 && intent.wantsCost && !hasExplicitMediaFlag) {
+      replyLines.push(
+        prop.price !== null
+          ? `**${prop.name}** is listed at **${priceLabel}** (${prop.availabilityStatus}).`
+          : `Pricing for **${prop.name}** is currently available on request. Would you like to arrange a viewing or speak with our sales team?`,
+      );
+      continue;
+    }
+
+    // Focused single-property specs question (bedrooms, bathrooms, area, location) when not asking for photos/video
+    if (
+      targetProperties.length === 1 &&
+      intent.wantsSpecs &&
+      !intent.wantsImages &&
+      !intent.wantsVideo &&
+      !intent.wantsFloorPlan &&
+      !intent.wantsBrochure &&
+      !intent.wantsAllInfo
+    ) {
+      const specsParts: string[] = [];
+      if (prop.bedrooms !== null) specsParts.push(`**${prop.bedrooms} bedrooms**`);
+      if (prop.bathrooms !== null) specsParts.push(`**${prop.bathrooms} bathrooms**`);
+      if (prop.areaSqft !== null) specsParts.push(`**${prop.areaSqft.toLocaleString()} sq ft**`);
+      const locPart = prop.location || prop.address ? ` in **${prop.location || prop.address}**` : "";
+      if (specsParts.length > 0 || locPart) {
+        replyLines.push(
+          `**${prop.name}**${locPart} features ${specsParts.length > 0 ? specsParts.join(", ") : "verified listing details"} (${priceLabel}).`,
+        );
+      } else {
+        replyLines.push(`**${prop.name}** (${priceLabel}) — ${prop.description || "Contact our team for full floor and specification details."}`);
+      }
+      continue;
+    }
+
+    const isFocusedMediaFollowUp =
+      targetProperties.length === 1 &&
+      !intent.wantsAllInfo &&
+      (wasAlreadyActiveProperty || intent.hasContextualPronoun || intent.wantsVideo || intent.wantsBrochure || intent.wantsFloorPlan || intent.requestedTags.length > 0) &&
+      (intent.wantsVideo || intent.wantsBrochure || intent.wantsFloorPlan || intent.requestedTags.length > 0 || intent.wantsMore);
+
+    if (!isFocusedMediaFollowUp) {
+      const coverItem =
+        (prop.coverMediaId ? images.find((m) => m.id === prop.coverMediaId) : undefined) || images[0];
+      attachments.push({
+        type: "property_card",
+        propertyId: prop.id,
+        propertyName: prop.name,
+        location: prop.location || prop.address,
+        priceLabel,
+        bedrooms: prop.bedrooms,
+        bathrooms: prop.bathrooms,
+        areaSqft: prop.areaSqft,
+        availabilityStatus: prop.availabilityStatus,
+        caption: prop.description,
+        coverUrl: coverItem ? buildMediaServingUrl(params.businessId, coverItem) : undefined,
+        hasVideo: videos.length > 0,
+        hasBrochure: brochures.length > 0,
+        hasMorePhotos: images.length > 0,
+      });
+    }
 
     if (intent.wantsVideo) {
       if (videos.length > 0) {
@@ -1114,7 +1201,7 @@ export async function retrievePropertyResponse(params: {
         replyLines.push(`Here is the property video tour for **${prop.name}** (${priceLabel}).`);
       } else {
         replyLines.push(
-          `A video tour for **${prop.name}** is not currently available in our media library.${images.length > 0 ? " I have included the available property card and photos instead." : ""}`,
+          `A video tour for **${prop.name}** is not currently available in our media library.${images.length > 0 ? " I have included the available property photos instead." : ""}`,
         );
       }
     }
@@ -1167,20 +1254,26 @@ export async function retrievePropertyResponse(params: {
       intent.wantsAllInfo ||
       intent.wantsMore ||
       intent.requestedTags.length > 0 ||
-      (!intent.wantsVideo && !intent.wantsFloorPlan && !intent.wantsBrochure && !intent.wantsCost);
+      (!intent.wantsVideo && !intent.wantsFloorPlan && !intent.wantsBrochure && !intent.wantsCost && !intent.wantsSpecs);
 
     if (shouldIncludeImages && images.length > 0) {
       let selected = images;
-      // Filter by requested tag if any (e.g. swimming_pool, bedroom)
+      // Filter by requested tag or caption/filename match (e.g. swimming_pool, bedroom)
       if (intent.requestedTags.length > 0) {
-        const tagMatches = images.filter((img) =>
-          intent.requestedTags.some((t) => img.tags.includes(t)),
-        );
+        const tagMatches = images.filter((img) => {
+          const inferred = suggestMediaTags(img.filename, img.caption, img.mediaType);
+          return intent.requestedTags.some((t) => img.tags.includes(t) || inferred.includes(t));
+        });
         if (tagMatches.length > 0) {
           selected = tagMatches;
+          if (replyLines.length === 0) {
+            replyLines.push(
+              `Here ${tagMatches.length === 1 ? "is the" : "are the"} **${intent.requestedTags.map((t) => t.replace(/_/g, " ")).join(", ")}** photo(s) for **${prop.name}**:`,
+            );
+          }
         } else {
           replyLines.push(
-            `No photos specifically tagged "${intent.requestedTags.join(", ")}" were found for **${prop.name}**, so here are the general property photos available:`,
+            `No photos specifically tagged or captioned for "${intent.requestedTags.map((t) => t.replace(/_/g, " ")).join(", ")}" were found for **${prop.name}** (untagged images are not visually analyzed). Here are the general property photos available:`,
           );
         }
       }
@@ -1213,17 +1306,9 @@ export async function retrievePropertyResponse(params: {
     }
 
     if (replyLines.length === 0) {
-      if (intent.wantsCost) {
-        replyLines.push(`**${prop.name}** is listed at **${priceLabel}** (${prop.availabilityStatus}).`);
-      } else if (intent.wantsVisit) {
-        replyLines.push(
-          `You can book a viewing for **${prop.name}** using the **Book a Viewing** button below, or share your preferred date and contact details.`,
-        );
-      } else {
-        replyLines.push(
-          `**${prop.name}**${prop.location ? ` (${prop.location})` : ""} — ${priceLabel}. ${prop.description || ""}`.trim(),
-        );
-      }
+      replyLines.push(
+        `**${prop.name}**${prop.location ? ` (${prop.location})` : ""} — ${priceLabel}. ${prop.description || ""}`.trim(),
+      );
     }
   }
 

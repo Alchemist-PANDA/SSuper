@@ -319,7 +319,10 @@ export class TenantRegistry {
     const row = await stmt.first<Record<string, unknown>>();
     if (!row) return null;
 
-    return this.deserializeConfig(biz.id, row, biz.name);
+    return this.sanitizeLegacyRealEstateConfig(
+      this.deserializeConfig(biz.id, row, biz.name),
+      biz.name,
+    );
   }
 
   async checkPublicUrlAvailability(
@@ -986,6 +989,52 @@ export class TenantRegistry {
         syncBatchesPerMinute: Number(row.sync_batches_per_minute || 30),
       },
     };
+  }
+
+  private sanitizeLegacyRealEstateConfig(config: TenantConfig, bizName: string): TenantConfig {
+    const cleanDefault = BUSINESS_TEMPLATES.real_estate.config;
+    const next = { ...config };
+
+    // Only replace exact inherited Apex Realty Group demo welcome copy
+    if (next.welcome?.defaultMessage?.includes("Welcome to Apex Realty Group")) {
+      next.welcome = {
+        ...next.welcome,
+        defaultMessage: `Welcome to ${bizName}! Looking for a residential home, luxury villa, or commercial property? Tell me your preferred location, budget, or property name and I can share verified photos, videos, and details.`,
+      };
+    }
+
+    // Only replace exact inherited SaaS-style demo tiers ($2500/$7500/$15000/mo)
+    const isLegacyDemoTiers =
+      Array.isArray(next.tiers) &&
+      next.tiers.some((t) => t.id === "starter_residence" && t.priceMonthly === 2500) &&
+      next.tiers.some((t) => t.id === "commercial_portfolio" && t.priceMonthly === 15000);
+    if (isLegacyDemoTiers) {
+      next.tiers = cleanDefault.tiers;
+    }
+
+    // Only remove exact inherited CLOSING10 demo rebate
+    if (
+      Array.isArray(next.discounts) &&
+      next.discounts.length === 1 &&
+      next.discounts[0]?.code === "CLOSING10"
+    ) {
+      next.discounts = [];
+    }
+
+    // Clean legacy "Book Demo" phrasing from inherited FAQ
+    if (Array.isArray(next.faqs)) {
+      next.faqs = next.faqs.map((f) =>
+        f.answer.includes("click 'Book Demo' above")
+          ? {
+              ...f,
+              answer:
+                "You can use our viewing request link or share your preferred date and contact details to request a private showing.",
+            }
+          : f,
+      );
+    }
+
+    return next;
   }
 
   private async insertConfigRow(

@@ -526,16 +526,22 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("schedule a meeting") ||
     lower.includes("book a viewing") ||
     lower.includes("schedule a viewing") ||
+    lower.includes("arrange a viewing") ||
     lower.includes("book a visit") ||
     lower.includes("schedule a visit") ||
+    lower.includes("arrange a visit") ||
+    lower.includes("site visit") ||
     lower.includes("private viewing") ||
     lower.includes("property viewing") ||
     lower.includes("book an appointment") ||
-    lower.includes("schedule an appointment")
+    lower.includes("schedule an appointment") ||
+    lower.includes("arrange an appointment") ||
+    /\b(arrange|book|schedule|request|set up)\b.*\b(viewing|visit|appointment|showing)\b/.test(lower)
   ) {
-    if (business.identity.bookingUrl) {
+    const hasValidBookingUrl = /^https?:\/\//i.test(business.identity.bookingUrl || "");
+    if (hasValidBookingUrl) {
       return {
-        text: `You can view available consultation or viewing times at ${business.identity.bookingUrl}. Select a slot on that page; opening the link or expressing intent here does not confirm a booking.`,
+        text: `You can choose an available viewing or consultation slot here: [Schedule a Viewing](${business.identity.bookingUrl}). Opening the link or expressing interest here does not confirm a booking until finalized.`,
         stage: "CLOSE_OR_BOOK",
         scoreDelta: 20,
         leadUpdate: {

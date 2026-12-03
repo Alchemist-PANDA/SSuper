@@ -384,9 +384,26 @@ export async function handleD1ChatRequest(params: {
     // Non-fatal: fall through to standard AI / consultative response
   }
 
-  // Only invoke Workers AI if not already answered by deterministic property/media retrieval
+  // Route pure viewing/appointment requests deterministically so live AI & zero-neuron mode are 100% consistent
+  const isAppointmentIntent =
+    /\b(arrange|book|schedule|request|set up)\b.*\b(viewing|visit|appointment|showing|meeting)\b|\bsite\s+visit\b/i.test(
+      userMessage,
+    );
+  if (
+    isAppointmentIntent &&
+    providerName !== "deterministic-property-retrieval" &&
+    responseAttachments.length === 0
+  ) {
+    replyText = consultative.text;
+    providerName = "deterministic-appointment-flow";
+    modelName = "consultative-engine";
+  }
+
+  // Only invoke AI if not already answered by deterministic property/media retrieval or appointment flow
   const aiDecision =
-    responseAttachments.length === 0 && providerName !== "deterministic-property-retrieval"
+    responseAttachments.length === 0 &&
+    providerName !== "deterministic-property-retrieval" &&
+    providerName !== "deterministic-appointment-flow"
       ? await governor.checkAndReserveAI(
           bizId,
           Math.min(resolved.config.limits.messagesPerDay || 100, 100),

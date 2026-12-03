@@ -242,6 +242,8 @@ export function CrmProperties() {
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
   const abortRefs = useRef<Map<string, () => void>>(new Map());
   const [batchTags, setBatchTags] = useState<string[]>([]);
+  const [selectedMediaIds, setSelectedMediaIds] = useState<string[]>([]);
+  const [batchEditTag, setBatchEditTag] = useState<string>("swimming_pool");
   const [extUrl, setExtUrl] = useState("");
   const [extType, setExtType] = useState<"image" | "video" | "floor_plan" | "brochure" | "document">("image");
   const [extCaption, setExtCaption] = useState("");
@@ -316,6 +318,16 @@ export function CrmProperties() {
   const handleSaveProperty = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    const cleanedCurrency = (formCurrency.trim() || "USD").toUpperCase();
+    if (!/^[A-Z]{2,6}$/.test(cleanedCurrency)) {
+      setFeedback({ type: "error", text: "Currency must be a 2-6 letter code (e.g. USD, AED, EUR)." });
+      return;
+    }
+    const parsedPrice = formPrice.trim() ? Number(formPrice) : null;
+    if (parsedPrice !== null && (!Number.isFinite(parsedPrice) || parsedPrice < 0)) {
+      setFeedback({ type: "error", text: "Price must be a valid non-negative number." });
+      return;
+    }
     const payload = {
       name: formName.trim(),
       aliases: formAliases.split(",").map((s) => s.trim()).filter(Boolean),
@@ -323,8 +335,8 @@ export function CrmProperties() {
       description: formDesc.trim(),
       location: formLocation.trim(),
       propertyType: formType,
-      price: formPrice.trim() ? Number(formPrice) : null,
-      currency: formCurrency.trim() || "USD",
+      price: parsedPrice,
+      currency: cleanedCurrency,
       bedrooms: formBeds.trim() ? Number(formBeds) : null,
       bathrooms: formBaths.trim() ? Number(formBaths) : null,
       areaSqft: formArea.trim() ? Number(formArea) : null,
@@ -839,6 +851,12 @@ export function CrmProperties() {
                       {p.price !== null ? `${p.currency} ${p.price.toLocaleString()}` : "Price on request"} •{" "}
                       <span className="text-sky-400">{p.media?.length || 0} media</span>
                     </div>
+                    {p.price === null &&
+                      /(?:USD|AED|EUR|GBP|PKR|INR|\$)\s*[\d,]+(?:\.\d+)?(?:\s*[mk])?/i.test(p.description || "") && (
+                        <div className="text-[11px] text-amber-300 bg-amber-950/50 border border-amber-800/60 rounded-lg px-2 py-0.5 mt-1.5 inline-block">
+                          ⚠ Description mentions a price, but structured Price is empty. Click Edit to set Price &amp; Currency.
+                        </div>
+                      )}
                   </div>
                   <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                     <span
@@ -1089,7 +1107,66 @@ export function CrmProperties() {
               />
             </form>
 
-            {/* Media Items List */}
+            {/* Media Items List + Batch Tag Editor */}
+            {(activeProp.media || []).length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={
+                      (activeProp.media || []).length > 0 &&
+                      selectedMediaIds.length === (activeProp.media || []).length
+                    }
+                    onChange={(e) =>
+                      setSelectedMediaIds(
+                        e.target.checked ? (activeProp.media || []).map((x) => x.id) : [],
+                      )
+                    }
+                  />
+                  <span className="text-slate-300">
+                    {selectedMediaIds.length > 0
+                      ? `${selectedMediaIds.length} selected`
+                      : "Select media for batch tagging"}
+                  </span>
+                </div>
+                {selectedMediaIds.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={batchEditTag}
+                      onChange={(e) => setBatchEditTag(e.target.value)}
+                      className="rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-white"
+                    >
+                      {MEDIA_TAG_CATEGORIES.map((t) => (
+                        <option key={t} value={t}>
+                          {t.replace(/_/g, " ")}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const targets = (activeProp.media || []).filter((x) =>
+                          selectedMediaIds.includes(x.id),
+                        );
+                        await Promise.all(
+                          targets.map((x) =>
+                            handleUpdateMedia(x.id, {
+                              tags: Array.from(new Set([...x.tags, batchEditTag])),
+                            }),
+                          ),
+                        );
+                        setSelectedMediaIds([]);
+                        setFeedback({ type: "success", text: `Applied "${batchEditTag.replace(/_/g, " ")}" tag to ${targets.length} item(s).` });
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                    >
+                      Apply Tag
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2.5">
               {(activeProp.media || []).map((m, idx) => {
                 const previewSrc =
@@ -1097,12 +1174,23 @@ export function CrmProperties() {
                     ? m.externalUrl
                     : `/api/crm/media/${m.id}/file${bizQuery ? `?${bizQuery}` : ""}`;
                 const isCover = activeProp.coverMediaId === m.id;
+                const isSelected = selectedMediaIds.includes(m.id);
                 return (
                   <div
                     key={m.id}
                     className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={(e) =>
+                          setSelectedMediaIds((prev) =>
+                            e.target.checked ? [...prev, m.id] : prev.filter((id) => id !== m.id),
+                          )
+                        }
+                        className="shrink-0"
+                      />
                       {m.mediaType === "image" || m.mediaType === "floor_plan" ? (
                         <img
                           src={previewSrc}
@@ -1139,9 +1227,40 @@ export function CrmProperties() {
                           placeholder="Add caption..."
                           className="mt-1 w-full bg-transparent border-b border-slate-800 focus:border-indigo-500 text-[11px] text-slate-300 focus:outline-none"
                         />
-                        <div className="text-[10px] text-slate-500 mt-1">
-                          {m.mediaType} • {m.tags.join(", ") || "untagged"} •{" "}
-                          {m.isCustomerVisible ? "Customer Visible" : "Private"}
+                        <div className="text-[10px] text-slate-500 mt-1 flex flex-wrap items-center gap-1">
+                          <span>{m.mediaType} • {m.isCustomerVisible ? "Customer Visible" : "Private"} •</span>
+                          {m.tags.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              title="Click to remove tag"
+                              onClick={() =>
+                                void handleUpdateMedia(m.id, {
+                                  tags: m.tags.filter((t) => t !== tag),
+                                })
+                              }
+                              className="px-1.5 py-0.5 rounded bg-indigo-950/80 border border-indigo-800/60 text-indigo-300 hover:bg-rose-950/60 hover:text-rose-300"
+                            >
+                              {tag.replace(/_/g, " ")} ×
+                            </button>
+                          ))}
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              const nextTag = e.target.value;
+                              if (nextTag && !m.tags.includes(nextTag)) {
+                                void handleUpdateMedia(m.id, { tags: [...m.tags, nextTag] });
+                              }
+                            }}
+                            className="rounded bg-slate-900 border border-slate-800 px-1 py-0.5 text-[10px] text-slate-300"
+                          >
+                            <option value="">+ Add tag</option>
+                            {MEDIA_TAG_CATEGORIES.filter((t) => !m.tags.includes(t)).map((t) => (
+                              <option key={t} value={t}>
+                                {t.replace(/_/g, " ")}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </div>
                     </div>

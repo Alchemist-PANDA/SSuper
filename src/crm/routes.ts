@@ -757,6 +757,14 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     if (!body || typeof body.name !== "string" || body.name.trim().length < 2) {
       return error("Property name must be at least 2 characters", 400);
     }
+    const rawCurrency = typeof body.currency === "string" ? body.currency.trim().toUpperCase() : "USD";
+    if (!/^[A-Z]{2,6}$/.test(rawCurrency)) {
+      return error("Currency must be a valid 2-6 letter code (e.g. USD, AED, EUR).", 400);
+    }
+    const rawPrice = body.price === null || body.price === undefined || body.price === "" ? null : Number(body.price);
+    if (rawPrice !== null && (!Number.isFinite(rawPrice) || rawPrice < 0)) {
+      return error("Price must be a valid non-negative number.", 400);
+    }
     const propSvc = new PropertyMediaService(db);
     const created = await propSvc.createProperty(targetBiz, {
       name: body.name,
@@ -766,8 +774,8 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       location: typeof body.location === "string" ? body.location : "",
       address: typeof body.address === "string" ? body.address : "",
       propertyType: typeof body.propertyType === "string" ? body.propertyType : "residential",
-      price: typeof body.price === "number" && Number.isFinite(body.price) ? body.price : null,
-      currency: typeof body.currency === "string" ? body.currency : "USD",
+      price: rawPrice,
+      currency: rawCurrency,
       bedrooms: typeof body.bedrooms === "number" ? body.bedrooms : null,
       bathrooms: typeof body.bathrooms === "number" ? body.bathrooms : null,
       areaSqft: typeof body.areaSqft === "number" ? body.areaSqft : null,
@@ -793,6 +801,20 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
       const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body) return error("Invalid JSON body", 400);
+      if (body.currency !== undefined) {
+        const rawCur = String(body.currency).trim().toUpperCase();
+        if (!/^[A-Z]{2,6}$/.test(rawCur)) {
+          return error("Currency must be a valid 2-6 letter code (e.g. USD, AED, EUR).", 400);
+        }
+        body.currency = rawCur;
+      }
+      if (body.price !== undefined && body.price !== null && body.price !== "") {
+        const pNum = Number(body.price);
+        if (!Number.isFinite(pNum) || pNum < 0) {
+          return error("Price must be a valid non-negative number.", 400);
+        }
+        body.price = pNum;
+      }
       const updated = await propSvc.updateProperty(targetBiz, propertyId, body as never);
       if (!updated) return error("Property not found", 404);
       return json({ property: updated });

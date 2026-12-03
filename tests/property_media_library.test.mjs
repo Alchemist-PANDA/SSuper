@@ -762,3 +762,140 @@ test("15. Streaming >64KB uploads, idempotency deduplication, and R2 multipart v
   const usage = await gov.getMediaUsageSummary(biz.business.id);
   assert.equal(usage.usedBytes, 500 * 1024 + totalVideoBytes);
 });
+
+test("16. Legacy config cleanup, consistent viewing intent, focused follow-ups, caption matching & price validation", async () => {
+  const { sqlite, db, registry } = setupEnv();
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS d1_chat_sessions (
+    session_id TEXT PRIMARY KEY,
+    business_id TEXT NOT NULL,
+    lead_state_json TEXT NOT NULL,
+    messages_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+
+  const biz = await registry.createBusiness({
+    name: "Faxzus",
+    publicUrl: "faxzus-qa",
+    category: "real_estate",
+    template: "real_estate",
+    status: "active",
+    crmProvider: "native",
+  });
+  // Inject legacy Apex Realty Group + $2500/$7500/$15000 demo values into D1 directly
+  await db
+    .prepare(
+      `UPDATE business_configs SET
+        booking_url = 'https://cal.example.com/faxzus',
+        welcome_json = ?,
+        tiers_json = ?,
+        discounts_json = ?
+       WHERE business_id = ?`,
+    )
+    .bind(
+      JSON.stringify({ defaultMessage: "Welcome to Apex Realty Group! How can I assist?", campaignWelcome: {} }),
+      JSON.stringify([
+        { id: "starter_residence", name: "Suburban Family Homes", priceMonthly: 2500, priceAnnual: 30000, description: "Old", targetAudience: "All", features: [], conversationsPerMonth: 1000 },
+        { id: "commercial_portfolio", name: "Commercial & Development", priceMonthly: 15000, priceAnnual: 180000, description: "Old", targetAudience: "All", features: [], conversationsPerMonth: 10000 },
+      ]),
+      JSON.stringify([{ code: "CLOSING10", percentOff: 10, description: "Old rebate", condition: "" }]),
+      biz.business.id,
+    )
+    .run();
+
+  registry.invalidateCache(biz.business.id);
+  const resolved = await registry.resolveTenant("faxzus-qa");
+  assert.ok(resolved);
+  assert.ok(resolved.config.welcome.defaultMessage.includes("Welcome to Faxzus"));
+  assert.ok(!resolved.config.welcome.defaultMessage.includes("Apex Realty Group"));
+  assert.equal(resolved.config.tiers[0].priceMonthly, 0);
+  assert.equal(resolved.config.discounts.length, 0);
+
+  // Add property + untagged photo with swimming pool caption
+  const svc = new PropertyMediaService(db);
+  const prop = await svc.createProperty(biz.business.id, {
+    name: "Royal Palm Luxury Villa",
+    location: "Palm Jumeirah, Dubai",
+    propertyType: "villa",
+    price: 4500000,
+    currency: "AED",
+    bedrooms: 5,
+    bathrooms: 6,
+    areaSqft: 6500,
+    publishStatus: "published",
+  });
+  const poolPic = await svc.addMediaRecord({
+    businessId: biz.business.id,
+    propertyId: prop.id,
+    mediaType: "image",
+    storageKind: "external",
+    externalUrl: "https://cdn.example.com/img1.webp",
+    filename: "photo1.webp",
+    caption: "Infinity swimming pool overlooking the sea",
+    tags: [], // intentionally untagged!
+    mimeType: "image/webp",
+    fileSize: 0,
+  });
+
+  // Focused follow-up intelligence
+  const rCard = await retrievePropertyResponse({ db, businessId: biz.business.id, message: "Show Royal Palm Luxury Villa" });
+  assert.ok(rCard.attachments.some((a) => a.type === "property_card" && a.areaSqft === 6500 && a.coverUrl));
+
+  const rPrice = await retrievePropertyResponse({ db, businessId: biz.business.id, message: "How much does it cost?", memory: rCard.updatedMemory });
+  assert.ok(rPrice.replyText.includes("AED 4,500,000"));
+  assert.equal(rPrice.attachments.length, 0);
+
+  const rBeds = await retrievePropertyResponse({ db, businessId: biz.business.id, message: "How many bedrooms?", memory: rCard.updatedMemory });
+  assert.ok(rBeds.replyText.includes("5 bedrooms"));
+  assert.equal(rBeds.attachments.length, 0);
+
+  const rPool = await retrievePropertyResponse({ db, businessId: biz.business.id, message: "Show its swimming pool", memory: rCard.updatedMemory });
+  const gal = rPool.attachments.find((a) => a.type === "image_gallery");
+  assert.ok(gal?.items?.some((i) => i.mediaId === poolPic.id), "Should match swimming pool via caption");
+
+  // Consistent appointment flow for "I want to arrange a viewing" (zero AI neurons AND normal mode)
+  const sessId = `prospect~${biz.business.id}~${Date.now()}~${crypto.randomUUID()}`;
+  const tok = await signSessionId(sessId, SECRET);
+  const cookie = createSessionCookie(sessId, tok).split(";")[0];
+  const chatRes = await handleD1ChatRequest({
+    request: new Request(`https://chat.test/api/b/${biz.business.id}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie, "X-Requested-With": "XMLHttpRequest" },
+      body: JSON.stringify({ sessionId: sessId, message: "I want to arrange a viewing", requestId: "req_view_1" }),
+    }),
+    idOrSlug: biz.business.id,
+    db,
+    registry,
+    env: { AI: {}, SESSION_SECRET: SECRET },
+    corsHeaders: {},
+    safetyConstraints: "",
+  });
+  const sse = await chatRes.text();
+  assert.ok(sse.includes("https://cal.example.com/faxzus"), sse);
+  assert.ok(!sse.includes("2500"), sse);
+
+  // Property currency/price backend validation
+  const auth = new CrmAuthService(db);
+  await auth.createUser({
+    businessId: biz.business.id,
+    email: "val@faxzus.test",
+    displayName: "Val Admin",
+    password: "StrongPassword123!",
+    role: "business_admin",
+  });
+  const login = await auth.login("val@faxzus.test", "StrongPassword123!");
+  const badCur = await handleCrmRoutes({
+    db,
+    request: new Request("https://chat.test/api/crm/properties", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `crm_session=${encodeURIComponent(login.sessionToken)}`,
+        "X-CRM-CSRF": login.csrfToken,
+      },
+      body: JSON.stringify({ name: "Bad Currency Villa", currency: "USD 4500000", price: null }),
+    }),
+    url: new URL("https://chat.test/api/crm/properties"),
+    corsHeaders: {},
+  });
+  assert.equal(badCur.status, 400);
+});

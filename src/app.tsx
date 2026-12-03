@@ -1022,6 +1022,150 @@ function SalesChatScreen({
   );
 }
 
+function sanitizeSafeHref(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL
+  }
+  return null;
+}
+
+function renderInlineMarkdown(line: string, bookingUrl?: string, keyPrefix = "md"): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  // Matches [label](url), **bold**, *italic*, `code`, or bare https:// URLs
+  const tokenRx = /(\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|(https?:\/\/[^\s<>()]+))/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  let partIdx = 0;
+
+  while ((match = tokenRx.exec(line)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(line.slice(lastIdx, match.index));
+    }
+    const k = `${keyPrefix}_${partIdx++}`;
+    if (match[2] && match[3]) {
+      const safeHref = sanitizeSafeHref(match[3]);
+      if (safeHref) {
+        const isBooking =
+          (bookingUrl && safeHref === bookingUrl) ||
+          /schedule|book|viewing|appointment/i.test(match[2]);
+        nodes.push(
+          <a
+            key={k}
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={
+              isBooking
+                ? {
+                    display: "inline-block",
+                    margin: "2px 4px",
+                    padding: "4px 10px",
+                    borderRadius: "8px",
+                    background: "rgba(16, 185, 129, 0.2)",
+                    border: "1px solid rgba(16, 185, 129, 0.45)",
+                    color: "#6ee7b7",
+                    fontWeight: 600,
+                    fontSize: "12px",
+                    textDecoration: "none",
+                  }
+                : { color: "#38bdf8", textDecoration: "underline", wordBreak: "break-word" }
+            }
+          >
+            {match[2]}
+          </a>,
+        );
+      } else {
+        nodes.push(match[2]);
+      }
+    } else if (match[4]) {
+      nodes.push(<strong key={k} style={{ fontWeight: 700, color: "inherit" }}>{match[4]}</strong>);
+    } else if (match[5]) {
+      nodes.push(<em key={k}>{match[5]}</em>);
+    } else if (match[6]) {
+      nodes.push(
+        <code
+          key={k}
+          style={{
+            background: "rgba(15, 23, 42, 0.45)",
+            padding: "1px 5px",
+            borderRadius: "4px",
+            fontSize: "0.9em",
+          }}
+        >
+          {match[6]}
+        </code>,
+      );
+    } else if (match[7]) {
+      const cleaned = match[7].replace(/[.,;!?)]+$/, "");
+      const trailing = match[7].slice(cleaned.length);
+      const safeHref = sanitizeSafeHref(cleaned);
+      if (safeHref) {
+        nodes.push(
+          <a
+            key={k}
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ color: "#38bdf8", textDecoration: "underline", wordBreak: "break-word" }}
+          >
+            {cleaned}
+          </a>,
+        );
+        if (trailing) nodes.push(trailing);
+      } else {
+        nodes.push(match[7]);
+      }
+    }
+    lastIdx = tokenRx.lastIndex;
+  }
+
+  if (lastIdx < line.length) {
+    nodes.push(line.slice(lastIdx));
+  }
+  return nodes;
+}
+
+function SafeMarkdown({ text, bookingUrl }: { text: string; bookingUrl?: string }) {
+  const blocks = text.replace(/\r\n/g, "\n").split(/\n{2,}/);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "8px", lineHeight: 1.5 }}>
+      {blocks.map((block, bIdx) => {
+        const lines = block.split("\n").filter((l) => l.trim().length > 0);
+        if (lines.length === 0) return null;
+        const isBulletList = lines.every((l) => /^\s*(?:[-*•]|\d+\.)\s+/.test(l));
+        if (isBulletList) {
+          return (
+            <ul key={`blk_${bIdx}`} style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
+              {lines.map((l, lIdx) => {
+                const content = l.replace(/^\s*(?:[-*•]|\d+\.)\s+/, "");
+                return <li key={`li_${bIdx}_${lIdx}`}>{renderInlineMarkdown(content, bookingUrl, `li_${bIdx}_${lIdx}`)}</li>;
+              })}
+            </ul>
+          );
+        }
+        return (
+          <p key={`blk_${bIdx}`} style={{ margin: 0 }}>
+            {lines.map((l, lIdx) => (
+              <React.Fragment key={`ln_${bIdx}_${lIdx}`}>
+                {lIdx > 0 && <br />}
+                {renderInlineMarkdown(l, bookingUrl, `p_${bIdx}_${lIdx}`)}
+              </React.Fragment>
+            ))}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 function MessageBubble({
   speaker,
   text,
@@ -1040,7 +1184,11 @@ function MessageBubble({
   return (
     <div className={`xanders-message ${speaker === "user" ? "outgoing" : "incoming"}`}>
       <div className="xanders-bubble">
-        <p>{text}</p>
+        {speaker === "assistant" ? (
+          <SafeMarkdown text={text} bookingUrl={bookingUrl} />
+        ) : (
+          <p style={{ margin: 0 }}>{text}</p>
+        )}
 
         {speaker === "assistant" && attachments && attachments.length > 0 && (
           <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "10px" }}>
@@ -1050,109 +1198,194 @@ function MessageBubble({
                   <div
                     key={`card_${att.propertyId}_${i}`}
                     style={{
-                      border: "1px solid rgba(148, 163, 184, 0.25)",
-                      borderRadius: "12px",
-                      padding: "10px 12px",
-                      background: "rgba(15, 23, 42, 0.45)",
+                      border: "1px solid rgba(148, 163, 184, 0.3)",
+                      borderRadius: "14px",
+                      overflow: "hidden",
+                      background: "#0f172a",
+                      color: "#f8fafc",
                       fontSize: "12px",
+                      boxShadow: "0 4px 16px rgba(2, 6, 23, 0.35)",
                     }}
                   >
-                    <div style={{ fontWeight: 700, fontSize: "13px", color: "#f8fafc" }}>
-                      {att.propertyName}
-                    </div>
-                    <div style={{ color: "#cbd5e1", marginTop: "2px" }}>
-                      {[att.location, att.priceLabel].filter(Boolean).join(" • ")}
-                    </div>
-                    {(att.bedrooms !== null && att.bedrooms !== undefined) ||
-                    (att.bathrooms !== null && att.bathrooms !== undefined) ? (
-                      <div style={{ color: "#94a3b8", marginTop: "2px" }}>
-                        {att.bedrooms !== null && att.bedrooms !== undefined ? `${att.bedrooms} Bed` : ""}{" "}
-                        {att.bathrooms !== null && att.bathrooms !== undefined ? `• ${att.bathrooms} Bath` : ""}
-                      </div>
-                    ) : null}
-                    {onQuickPrompt && (
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" }}>
-                        <button
-                          type="button"
-                          onClick={() => onQuickPrompt(`Show me more pictures of ${att.propertyName}`)}
-                          style={{
-                            fontSize: "11px",
-                            padding: "4px 8px",
-                            borderRadius: "6px",
-                            background: "rgba(56, 189, 248, 0.16)",
-                            border: "1px solid rgba(56, 189, 248, 0.35)",
-                            color: "#7dd3fc",
-                            cursor: "pointer",
-                          }}
-                        >
-                          View More Pictures
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onQuickPrompt(`Send video of ${att.propertyName}`)}
-                          style={{
-                            fontSize: "11px",
-                            padding: "4px 8px",
-                            borderRadius: "6px",
-                            background: "rgba(99, 102, 241, 0.16)",
-                            border: "1px solid rgba(99, 102, 241, 0.35)",
-                            color: "#a5b4fc",
-                            cursor: "pointer",
-                          }}
-                        >
-                          View Property Video
-                        </button>
-                        {bookingUrl ? (
-                          <a
-                            href={bookingUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                    {att.coverUrl && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewImage?.({ url: att.coverUrl!, caption: att.propertyName })}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          padding: 0,
+                          border: "none",
+                          background: "#020617",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <img
+                          src={att.coverUrl}
+                          alt={att.propertyName}
+                          loading="lazy"
+                          style={{ width: "100%", height: "185px", objectFit: "cover", display: "block" }}
+                        />
+                      </button>
+                    )}
+                    <div style={{ padding: "12px 14px" }}>
+                      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                        <div style={{ fontWeight: 700, fontSize: "14px", color: "#ffffff" }}>
+                          {att.propertyName}
+                        </div>
+                        {att.priceLabel && (
+                          <span
                             style={{
-                              fontSize: "11px",
-                              padding: "4px 8px",
-                              borderRadius: "6px",
-                              background: "rgba(16, 185, 129, 0.16)",
-                              border: "1px solid rgba(16, 185, 129, 0.35)",
+                              fontWeight: 700,
+                              fontSize: "12px",
+                              padding: "2px 8px",
+                              borderRadius: "999px",
+                              background: "rgba(16, 185, 129, 0.18)",
+                              border: "1px solid rgba(16, 185, 129, 0.45)",
                               color: "#6ee7b7",
-                              textDecoration: "none",
                             }}
                           >
-                            Book a Viewing
-                          </a>
-                        ) : (
+                            {att.priceLabel}
+                          </span>
+                        )}
+                      </div>
+                      {att.location && (
+                        <div style={{ color: "#e2e8f0", marginTop: "4px", fontSize: "12px" }}>
+                          📍 {att.location}
+                        </div>
+                      )}
+                      {((att.bedrooms !== null && att.bedrooms !== undefined) ||
+                        (att.bathrooms !== null && att.bathrooms !== undefined) ||
+                        (att.areaSqft !== null && att.areaSqft !== undefined)) && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" }}>
+                          {att.bedrooms !== null && att.bedrooms !== undefined && (
+                            <span style={{ fontSize: "11px", padding: "2px 7px", borderRadius: "6px", background: "rgba(148,163,184,0.16)", color: "#f1f5f9" }}>
+                              {att.bedrooms} Bed
+                            </span>
+                          )}
+                          {att.bathrooms !== null && att.bathrooms !== undefined && (
+                            <span style={{ fontSize: "11px", padding: "2px 7px", borderRadius: "6px", background: "rgba(148,163,184,0.16)", color: "#f1f5f9" }}>
+                              {att.bathrooms} Bath
+                            </span>
+                          )}
+                          {att.areaSqft !== null && att.areaSqft !== undefined && (
+                            <span style={{ fontSize: "11px", padding: "2px 7px", borderRadius: "6px", background: "rgba(148,163,184,0.16)", color: "#f1f5f9" }}>
+                              {att.areaSqft.toLocaleString()} sq ft
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {onQuickPrompt && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "10px" }}>
+                          {att.hasMorePhotos !== false && (
+                            <button
+                              type="button"
+                              onClick={() => onQuickPrompt(`Show me more pictures of ${att.propertyName}`)}
+                              style={{
+                                fontSize: "11px",
+                                padding: "5px 9px",
+                                borderRadius: "7px",
+                                background: "rgba(56, 189, 248, 0.18)",
+                                border: "1px solid rgba(56, 189, 248, 0.45)",
+                                color: "#bae6fd",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              More Pictures
+                            </button>
+                          )}
+                          {att.hasVideo && (
+                            <button
+                              type="button"
+                              onClick={() => onQuickPrompt(`Send video of ${att.propertyName}`)}
+                              style={{
+                                fontSize: "11px",
+                                padding: "5px 9px",
+                                borderRadius: "7px",
+                                background: "rgba(99, 102, 241, 0.2)",
+                                border: "1px solid rgba(99, 102, 241, 0.45)",
+                                color: "#c7d2fe",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Watch Video
+                            </button>
+                          )}
+                          {att.hasBrochure && (
+                            <button
+                              type="button"
+                              onClick={() => onQuickPrompt(`Send brochure of ${att.propertyName}`)}
+                              style={{
+                                fontSize: "11px",
+                                padding: "5px 9px",
+                                borderRadius: "7px",
+                                background: "rgba(245, 158, 11, 0.18)",
+                                border: "1px solid rgba(245, 158, 11, 0.45)",
+                                color: "#fde68a",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Brochure
+                            </button>
+                          )}
+                          {bookingUrl && /^https?:\/\//i.test(bookingUrl) ? (
+                            <a
+                              href={bookingUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                fontSize: "11px",
+                                padding: "5px 9px",
+                                borderRadius: "7px",
+                                background: "rgba(16, 185, 129, 0.2)",
+                                border: "1px solid rgba(16, 185, 129, 0.45)",
+                                color: "#6ee7b7",
+                                fontWeight: 600,
+                                textDecoration: "none",
+                              }}
+                            >
+                              Request Viewing
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onQuickPrompt(`I want to arrange a viewing for ${att.propertyName}`)}
+                              style={{
+                                fontSize: "11px",
+                                padding: "5px 9px",
+                                borderRadius: "7px",
+                                background: "rgba(16, 185, 129, 0.2)",
+                                border: "1px solid rgba(16, 185, 129, 0.45)",
+                                color: "#6ee7b7",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Request Viewing
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => onQuickPrompt(`I want to book a viewing for ${att.propertyName}`)}
+                            onClick={() => onQuickPrompt(`I would like to speak with a sales representative about ${att.propertyName}`)}
                             style={{
                               fontSize: "11px",
-                              padding: "4px 8px",
-                              borderRadius: "6px",
-                              background: "rgba(16, 185, 129, 0.16)",
-                              border: "1px solid rgba(16, 185, 129, 0.35)",
-                              color: "#6ee7b7",
+                              padding: "5px 9px",
+                              borderRadius: "7px",
+                              background: "rgba(148, 163, 184, 0.18)",
+                              border: "1px solid rgba(148, 163, 184, 0.4)",
+                              color: "#f1f5f9",
+                              fontWeight: 600,
                               cursor: "pointer",
                             }}
                           >
-                            Book a Viewing
+                            Contact Sales
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onQuickPrompt(`I would like to speak with a sales representative about ${att.propertyName}`)}
-                          style={{
-                            fontSize: "11px",
-                            padding: "4px 8px",
-                            borderRadius: "6px",
-                            background: "rgba(148, 163, 184, 0.16)",
-                            border: "1px solid rgba(148, 163, 184, 0.35)",
-                            color: "#e2e8f0",
-                            cursor: "pointer",
-                          }}
-                        >
-                          Contact Sales
-                        </button>
-                      </div>
-                    )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               }
