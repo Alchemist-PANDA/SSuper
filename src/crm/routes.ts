@@ -843,9 +843,26 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     const requestedType = String(formData.get("mediaType") || "");
     const isCustomerVisible = String(formData.get("isCustomerVisible") || "true") !== "false";
 
+    const rawMime = (fileObj.type || "").toLowerCase().split(";")[0].trim();
+    const extMimeMap: Record<string, string> = {
+      webp: "image/webp",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      png: "image/png",
+      gif: "image/gif",
+      mp4: "video/mp4",
+      webm: "video/webm",
+      pdf: "application/pdf",
+    };
+    const fileExt = (fileObj.name || "").split(".").pop()?.toLowerCase() || "";
+    const resolvedMime =
+      rawMime && rawMime !== "application/octet-stream"
+        ? rawMime
+        : extMimeMap[fileExt] || "application/octet-stream";
+
     const validation = validateMediaUpload({
       filename: fileObj.name || "upload",
-      mimeType: fileObj.type || "application/octet-stream",
+      mimeType: resolvedMime,
       bytes,
       requestedMediaType: requestedType,
     });
@@ -854,7 +871,12 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     }
 
     const governor = new ResourceGovernor(db);
-    const reservation = await governor.reserveMediaStorage(targetBiz, bytes.byteLength, 1);
+    let reservation: { allowed: boolean; reason?: string };
+    try {
+      reservation = await governor.reserveMediaStorage(targetBiz, bytes.byteLength, 1);
+    } catch (err) {
+      return error(err instanceof Error ? `Quota check failed: ${err.message}` : "Quota check failed", 500);
+    }
     if (!reservation.allowed) {
       return error(reservation.reason || "Media storage quota exceeded", 429);
     }
@@ -864,14 +886,14 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
 
     try {
       await ctx.mediaBucket.put(objectKey, bytes, {
-        httpMetadata: { contentType: fileObj.type },
+        httpMetadata: { contentType: resolvedMime },
         customMetadata: { businessId: targetBiz, propertyId, mediaId },
       });
       await governor.commitMediaStorage(targetBiz, bytes.byteLength, bytes.byteLength);
-    } catch {
-      await governor.releaseMediaStorage(targetBiz, bytes.byteLength, 0);
+    } catch (err) {
+      await governor.releaseMediaStorage(targetBiz, bytes.byteLength, 0).catch(() => undefined);
       await ctx.mediaBucket.delete(objectKey).catch(() => undefined);
-      return error("Failed to store media object in R2", 500);
+      return error(err instanceof Error ? `Failed to store media in R2: ${err.message}` : "Failed to store media object in R2", 500);
     }
 
     const parsedTags = rawTags
@@ -883,22 +905,28 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
         ? parsedTags
         : suggestMediaTags(validation.sanitizedFilename, caption, validation.normalizedKind);
 
-    const media = await propSvc.addMediaRecord({
-      id: mediaId,
-      businessId: targetBiz,
-      propertyId,
-      mediaType: validation.normalizedKind,
-      storageKind: "r2",
-      r2ObjectKey: objectKey,
-      filename: validation.sanitizedFilename,
-      caption,
-      tags: finalTags,
-      mimeType: fileObj.type,
-      fileSize: bytes.byteLength,
-      isCustomerVisible,
-    });
+    try {
+      const media = await propSvc.addMediaRecord({
+        id: mediaId,
+        businessId: targetBiz,
+        propertyId,
+        mediaType: validation.normalizedKind,
+        storageKind: "r2",
+        r2ObjectKey: objectKey,
+        filename: validation.sanitizedFilename,
+        caption,
+        tags: finalTags,
+        mimeType: resolvedMime,
+        fileSize: bytes.byteLength,
+        isCustomerVisible,
+      });
 
-    return json({ media }, 201);
+      return json({ media }, 201);
+    } catch (err) {
+      await governor.releaseMediaStorage(targetBiz, 0, bytes.byteLength).catch(() => undefined);
+      await ctx.mediaBucket.delete(objectKey).catch(() => undefined);
+      return error(err instanceof Error ? `Failed to save media record: ${err.message}` : "Failed to save media record", 500);
+    }
   }
 
   const propExtMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)\/media\/external$/);

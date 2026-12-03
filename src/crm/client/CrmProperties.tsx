@@ -68,38 +68,43 @@ interface StorageUsage {
  * Client-side WebP compression: resizes images to max ~1600px and strips EXIF metadata.
  */
 async function compressImageToWebP(file: File): Promise<File> {
-  if (!file.type.startsWith("image/") || file.type === "image/gif") return file;
+  const isImage = file.type.startsWith("image/") || /\.(webp|jpe?g|png)$/i.test(file.name);
+  if (!isImage || file.type === "image/gif") return file;
   return new Promise((resolve) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
       URL.revokeObjectURL(url);
-      const maxDim = 1600;
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        if (width >= height) {
-          height = Math.round((height * maxDim) / width);
-          width = maxDim;
-        } else {
-          width = Math.round((width * maxDim) / height);
-          height = maxDim;
+      const encode = (maxDim: number, quality: number) =>
+        new Promise<Blob | null>((resBlob) => {
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return resBlob(null);
+          ctx.drawImage(img, 0, 0, width, height);
+          canvas.toBlob((blob) => resBlob(blob), "image/webp", quality);
+        });
+
+      void (async () => {
+        let blob = await encode(1600, 0.82);
+        if (blob && blob.size > 1_900_000) {
+          blob = (await encode(1280, 0.68)) || blob;
         }
-      }
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return resolve(file);
-      ctx.drawImage(img, 0, 0, width, height);
-      canvas.toBlob(
-        (blob) => {
-          if (!blob) return resolve(file);
-          const baseName = file.name.replace(/\.[^.]+$/, "");
-          resolve(new File([blob], `${baseName}.webp`, { type: "image/webp" }));
-        },
-        "image/webp",
-        0.82,
-      );
+        if (!blob) return resolve(file);
+        const baseName = file.name.replace(/\.[^.]+$/, "");
+        resolve(new File([blob], `${baseName}.webp`, { type: "image/webp" }));
+      })();
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -281,39 +286,63 @@ export function CrmProperties() {
     setUploading(true);
     setFeedback(null);
     let successCount = 0;
-    for (let i = 0; i < list.length; i++) {
-      let file = list[i];
-      setUploadProgress(`Preparing ${i + 1}/${list.length}: ${file.name}...`);
-      if (file.type.startsWith("image/")) {
-        file = await compressImageToWebP(file);
-      }
-      setUploadProgress(`Uploading ${i + 1}/${list.length}: ${file.name} (${formatBytes(file.size)})...`);
+    try {
+      for (let i = 0; i < list.length; i++) {
+        let file = list[i];
+        setUploadProgress(`Preparing ${i + 1}/${list.length}: ${file.name}...`);
+        if (file.type.startsWith("image/") || /\.(webp|jpe?g|png)$/i.test(file.name)) {
+          file = await compressImageToWebP(file);
+        }
+        setUploadProgress(`Uploading ${i + 1}/${list.length}: ${file.name} (${formatBytes(file.size)})...`);
 
-      const suggested = suggestMediaTags(file.name, "", undefined);
-      const combinedTags = Array.from(new Set([...batchTags, ...suggested]));
-      const fd = new FormData();
-      fd.append("file", file);
-      if (combinedTags.length > 0) fd.append("tags", combinedTags.join(","));
+        const suggested = suggestMediaTags(file.name, "", undefined);
+        const combinedTags = Array.from(new Set([...batchTags, ...suggested]));
+        const fd = new FormData();
+        fd.append("file", file);
+        if (combinedTags.length > 0) fd.append("tags", combinedTags.join(","));
 
-      const res = await apiFetch(
-        `/api/crm/properties/${activeProp.id}/media/upload${bizQuery ? `?${bizQuery}` : ""}`,
-        {
-          method: "POST",
-          body: fd,
-        },
-      );
-      if (!res.ok) {
-        const errData = (await res.json().catch(() => ({}))) as { error?: string };
-        setFeedback({ type: "error", text: errData.error || `Upload failed for ${file.name}` });
-        break;
+        const res = await apiFetch(
+          `/api/crm/properties/${activeProp.id}/media/upload${bizQuery ? `?${bizQuery}` : ""}`,
+          {
+            method: "POST",
+            body: fd,
+          },
+        );
+        if (!res.ok) {
+          const rawText = await res.text().catch(() => "");
+          let serverError = "";
+          try {
+            const parsed = JSON.parse(rawText) as { error?: string };
+            if (parsed?.error) serverError = parsed.error;
+          } catch {
+            // Non-JSON response
+          }
+          const detail =
+            serverError ||
+            (res.status === 413
+              ? "File is too large for the upload request."
+              : res.status === 401
+                ? "Your CRM session expired. Please sign in again."
+                : res.status === 403
+                  ? "Permission or security check failed. Refresh the page and try again."
+                  : `Server returned HTTP ${res.status}${rawText ? `: ${rawText.slice(0, 120)}` : ""}`);
+          setFeedback({ type: "error", text: `Could not upload ${file.name}: ${detail}` });
+          break;
+        }
+        successCount++;
       }
-      successCount++;
-    }
-    setUploading(false);
-    setUploadProgress(null);
-    if (successCount > 0) {
-      setFeedback({ type: "success", text: `Uploaded ${successCount} media file(s).` });
-      await loadProperties();
+      if (successCount > 0) {
+        setFeedback({ type: "success", text: `Uploaded ${successCount} media file(s).` });
+        await loadProperties();
+      }
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: `Network error during upload: ${err instanceof Error ? err.message : "Please check your connection and try again."}`,
+      });
+    } finally {
+      setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -874,20 +903,26 @@ export function CrmProperties() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Price &amp; Currency</label>
-                <div className="flex gap-1">
+                <label className="block text-xs font-medium text-slate-300 mb-1">Currency &amp; Price</label>
+                <div className="flex gap-1.5">
                   <input
                     type="text"
                     value={formCurrency}
-                    onChange={(e) => setFormCurrency(e.target.value)}
-                    className="w-16 rounded-xl bg-slate-950 border border-slate-800 px-2 py-1.5 text-xs text-white"
+                    onChange={(e) => setFormCurrency(e.target.value.toUpperCase().slice(0, 6))}
+                    placeholder="USD"
+                    aria-label="Currency"
+                    maxLength={6}
+                    className="w-20 rounded-xl bg-slate-950 border border-slate-800 px-2 py-1.5 text-xs text-white uppercase"
                   />
                   <input
                     type="number"
+                    min="0"
+                    step="any"
                     value={formPrice}
                     onChange={(e) => setFormPrice(e.target.value)}
-                    placeholder="Optional"
-                    className="w-full rounded-xl bg-slate-950 border border-slate-800 px-2 py-1.5 text-xs text-white"
+                    placeholder="e.g. 4500000"
+                    aria-label="Price"
+                    className="w-full rounded-xl bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-white"
                   />
                 </div>
               </div>
