@@ -242,6 +242,9 @@ export function CrmProperties() {
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
   const abortRefs = useRef<Map<string, () => void>>(new Map());
   const [batchTags, setBatchTags] = useState<string[]>([]);
+  const [aiAutoTagEnabled, setAiAutoTagEnabled] = useState(false);
+  const [aiTagStatus, setAiTagStatus] = useState<string | null>(null);
+  const taggerWorkerRef = useRef<Worker | null>(null);
   const [selectedMediaIds, setSelectedMediaIds] = useState<string[]>([]);
   const [batchEditTag, setBatchEditTag] = useState<string>("swimming_pool");
   const [extUrl, setExtUrl] = useState("");
@@ -631,6 +634,38 @@ export function CrmProperties() {
     }));
     setUploadQueue((prev) => [...items, ...prev].slice(0, 30));
 
+    // Optional non-blocking on-device AI tag suggestion (lazy-loaded Web Worker)
+    if (aiAutoTagEnabled) {
+      const firstImage = items.find((it) => it.originalFile.type.startsWith("image/"));
+      if (firstImage && typeof Worker !== "undefined") {
+        try {
+          if (!taggerWorkerRef.current) {
+            taggerWorkerRef.current = new Worker(new URL("./mediaTaggerWorker.ts", import.meta.url), {
+              type: "module",
+            });
+          }
+          const objectUrl = URL.createObjectURL(firstImage.originalFile);
+          setAiTagStatus("Analyzing photo on-device...");
+          const w = taggerWorkerRef.current;
+          const onMsg = (ev: MessageEvent<{ id: string; tags: string[]; error?: string }>) => {
+            if (ev.data.id !== firstImage.id) return;
+            w.removeEventListener("message", onMsg);
+            URL.revokeObjectURL(objectUrl);
+            if (ev.data.tags.length > 0) {
+              setBatchTags((prev) => Array.from(new Set([...prev, ...ev.data.tags])));
+              setAiTagStatus(`AI suggested: ${ev.data.tags.join(", ")}`);
+            } else {
+              setAiTagStatus(ev.data.error ? `AI tagger skipped (${ev.data.error})` : "No high-confidence tags detected");
+            }
+          };
+          w.addEventListener("message", onMsg);
+          w.postMessage({ id: firstImage.id, objectUrl });
+        } catch {
+          setAiTagStatus("On-device AI tagger unavailable in this browser");
+        }
+      }
+    }
+
     // Bounded concurrency = 2
     let idx = 0;
     let okCount = 0;
@@ -931,11 +966,29 @@ export function CrmProperties() {
               </button>
             </div>
 
-            {/* Batch Tags */}
+            {/* Batch Tags + Optional On-Device AI Auto-Tag */}
             <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Tags for Next Upload (optional — auto-suggested from filename)
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Tags for Next Upload (optional — auto-suggested from filename)
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={aiAutoTagEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setAiAutoTagEnabled(next);
+                      setAiTagStatus(next ? "On-device AI tagger ready (runs in browser)" : null);
+                    }}
+                    className="rounded border-slate-700 bg-slate-900 text-indigo-500"
+                  />
+                  <span>AI Auto-Tag Photos (On-Device)</span>
+                </label>
               </div>
+              {aiTagStatus && (
+                <div className="text-[11px] text-indigo-300">{aiTagStatus}</div>
+              )}
               <div className="flex flex-wrap gap-1.5">
                 {MEDIA_TAG_CATEGORIES.map((tag) => {
                   const selected = batchTags.includes(tag);

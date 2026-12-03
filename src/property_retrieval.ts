@@ -7,6 +7,7 @@
  *   aliases, misspellings, structured filters, and conversation-aware property memory.
  */
 
+import MiniSearch from "minisearch";
 import type { D1Like } from "./tenant_registry";
 import type { AllowedMediaKind } from "./media_storage";
 
@@ -952,12 +953,39 @@ export async function retrievePropertyResponse(params: {
     }
   }
 
-  // 2. Score published properties against query
+  // 2. Score published properties against query (with per-tenant MiniSearch fuzzy fallback)
   if (targetProperties.length === 0) {
-    const scored = published
+    let scored = published
       .map((prop) => ({ prop, score: scorePropertyMatch(prop, intent) }))
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score);
+
+    if (scored.length === 0 && intent.searchTokens.length > 0 && published.length > 0) {
+      const ms = new MiniSearch<PropertyRecord>({
+        fields: ["name", "location", "propertyType", "description", "aliases", "keywords", "amenities"],
+        storeFields: ["id"],
+        searchOptions: {
+          boost: { name: 3, aliases: 3, location: 2, propertyType: 2, keywords: 1.5, amenities: 1.5 },
+          fuzzy: 0.35,
+          prefix: true,
+          combineWith: "OR",
+        },
+        extractField: (doc, fieldName) => {
+          const val = (doc as unknown as Record<string, unknown>)[fieldName];
+          return Array.isArray(val) ? val.join(" ") : String(val ?? "");
+        },
+      });
+      ms.addAll(published);
+      const msResults = ms.search(intent.searchTokens.join(" "));
+      const minTermsMatched = Math.max(1, Math.ceil(intent.searchTokens.length * 0.5));
+      scored = msResults
+        .filter((r) => r.score >= 1.5 && Object.keys(r.match).length >= minTermsMatched)
+        .map((r) => {
+          const prop = published.find((p) => p.id === r.id);
+          return prop ? { prop, score: Math.min(75, Math.round(r.score * 10)) } : null;
+        })
+        .filter((item): item is { prop: PropertyRecord; score: number } => item !== null);
+    }
 
     // Contextual pronoun or active property follow-up precedence: keep currentPropertyId unless another property explicitly matches by name/alias (score >= 80)
     if (
