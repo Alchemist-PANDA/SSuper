@@ -635,31 +635,58 @@ export function CrmProperties() {
     setUploadQueue((prev) => [...items, ...prev].slice(0, 30));
 
     // Optional non-blocking on-device AI tag suggestion (lazy-loaded Web Worker)
-    if (aiAutoTagEnabled) {
-      const firstImage = items.find((it) => it.originalFile.type.startsWith("image/"));
-      if (firstImage && typeof Worker !== "undefined") {
+    if (aiAutoTagEnabled && typeof Worker !== "undefined") {
+      const imageItems = items.filter((it) => it.originalFile.type.startsWith("image/"));
+      if (imageItems.length > 0) {
         try {
           if (!taggerWorkerRef.current) {
             taggerWorkerRef.current = new Worker(new URL("./mediaTaggerWorker.ts", import.meta.url), {
               type: "module",
             });
           }
-          const objectUrl = URL.createObjectURL(firstImage.originalFile);
-          setAiTagStatus("Analyzing photo on-device...");
           const w = taggerWorkerRef.current;
-          const onMsg = (ev: MessageEvent<{ id: string; tags: string[]; error?: string }>) => {
-            if (ev.data.id !== firstImage.id) return;
-            w.removeEventListener("message", onMsg);
-            URL.revokeObjectURL(objectUrl);
-            if (ev.data.tags.length > 0) {
-              setBatchTags((prev) => Array.from(new Set([...prev, ...ev.data.tags])));
-              setAiTagStatus(`AI suggested: ${ev.data.tags.join(", ")}`);
-            } else {
-              setAiTagStatus(ev.data.error ? `AI tagger skipped (${ev.data.error})` : "No high-confidence tags detected");
-            }
-          };
-          w.addEventListener("message", onMsg);
-          w.postMessage({ id: firstImage.id, objectUrl });
+          let completed = 0;
+          setAiTagStatus(`Analyzing ${imageItems.length} photo(s) on-device...`);
+          for (const imgItem of imageItems) {
+            const objectUrl = URL.createObjectURL(imgItem.originalFile);
+            const onMsg = (
+              ev: MessageEvent<{
+                type?: "model-progress" | "result";
+                id?: string;
+                tags?: string[];
+                uncertain?: boolean;
+                latencyMs?: number;
+                status?: string;
+                progress?: number;
+                error?: string;
+              }>,
+            ) => {
+              if (ev.data.type === "model-progress") {
+                const pct = typeof ev.data.progress === "number" ? ` ${ev.data.progress}%` : "";
+                setAiTagStatus(`Loading on-device vision model (${ev.data.status || "downloading"}${pct})...`);
+                return;
+              }
+              if (ev.data.id !== imgItem.id) return;
+              w.removeEventListener("message", onMsg);
+              URL.revokeObjectURL(objectUrl);
+              completed += 1;
+              if (ev.data.tags && ev.data.tags.length > 0) {
+                setBatchTags((prev) => Array.from(new Set([...prev, ...ev.data.tags!])));
+                updateQueueItem(imgItem.id, { tags: Array.from(new Set([...imgItem.tags, ...ev.data.tags])) });
+                setAiTagStatus(
+                  `AI (${completed}/${imageItems.length}, ${ev.data.latencyMs || 0}ms): suggested ${ev.data.tags.join(", ")} (editable)`,
+                );
+              } else {
+                setAiTagStatus(
+                  ev.data.error
+                    ? `AI tagger skipped (${ev.data.error})`
+                    : `AI (${completed}/${imageItems.length}): uncertain — please select manual tags`,
+                );
+              }
+            };
+            w.addEventListener("message", onMsg);
+            w.postMessage({ id: imgItem.id, objectUrl });
+          }
         } catch {
           setAiTagStatus("On-device AI tagger unavailable in this browser");
         }

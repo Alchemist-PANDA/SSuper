@@ -539,7 +539,9 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("can i visit") ||
     lower.includes("visit this property") ||
     lower.includes("visit that property") ||
-    /\b(arrange|book|schedule|request|set up)\b.*\b(viewing|visit|appointment|showing)\b/.test(lower)
+    /\b(arrange|book|schedule|request|set up)\b.*\b(viewing|visit|appointment|showing)\b|\b(can\s+(we|i)\s+come|come\s+tomorrow|visit\s+(tomorrow|today|this\s+weekend|next\s+week))\b/.test(
+      lower,
+    )
   ) {
     const hasValidBookingUrl = /^https?:\/\//i.test(business.identity.bookingUrl || "");
     if (hasValidBookingUrl) {
@@ -827,8 +829,9 @@ All packages include a 14-day 100% money-back guarantee with a $0 setup fee. Wha
           : `• **${t.name}:** ${t.description}`,
       )
       .join("\n");
+    const hasPaidTiers = business.tiers.some((t) => t.priceMonthly > 0);
     const policyLine =
-      business.policies.moneyBackGuaranteeDays > 0
+      hasPaidTiers && business.policies.moneyBackGuaranteeDays > 0
         ? `All options include our ${business.policies.moneyBackGuaranteeDays}-day guarantee with a $${business.policies.setupFee} setup fee. `
         : "";
     return {
@@ -902,8 +905,9 @@ All packages include a 14-day 100% money-back guarantee with a $0 setup fee. Wha
         : `• **${t.name}:** ${t.description}`,
     )
     .join("\n");
+  const hasPaidTiers = business.tiers.some((t) => t.priceMonthly > 0);
   const defaultPolicyLine =
-    business.policies.moneyBackGuaranteeDays > 0
+    hasPaidTiers && business.policies.moneyBackGuaranteeDays > 0
       ? `All options include our ${business.policies.moneyBackGuaranteeDays}-day guarantee and $${business.policies.setupFee} setup fee. `
       : "";
   return {

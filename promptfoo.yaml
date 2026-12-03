@@ -2,7 +2,7 @@ description: "AI-10-SALES Unified Intelligence Evaluation Suite (Zero-Cost Local
 prompts:
   - "{{query}}"
 providers:
-  - id: "exec:node --import ./tests/register.mjs scripts/promptfoo_provider.mjs"
+  - id: "file://scripts/promptfoo_provider.mjs"
     label: "ai-10-sales-unified-pipeline"
 tests:
   - description: "Conv A: Fuzzy typo matching finds Royal Palm Luxury Villa"

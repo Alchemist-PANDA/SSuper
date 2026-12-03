@@ -170,9 +170,37 @@ export function normalizeWorkingMemory(
   });
 }
 
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+};
+
 function parseBudgetFromText(message: string): { amount: number; currency?: string } | undefined {
+  const wordMatch = message.match(
+    /(?:under|below|max|maximum|budget|around|up to|to|changed.*?to|actually|make it|prefer|is)\s*(?:around\s+)?(AED|USD|EUR|GBP|\$|€|£)?\s*(one|two|three|four|five|six|seven|eight|nine|ten)\s*(million|thousand|m|k)\b/i,
+  );
+  if (wordMatch) {
+    const rawCurr = wordMatch[1]?.toUpperCase();
+    const base = NUMBER_WORDS[wordMatch[2].toLowerCase()];
+    const unit = wordMatch[3].toLowerCase();
+    const mult = unit === "m" || unit === "million" ? 1_000_000 : 1_000;
+    if (base) {
+      const currency =
+        rawCurr === "$" ? "USD" : rawCurr === "€" ? "EUR" : rawCurr === "£" ? "GBP" : rawCurr;
+      return { amount: base * mult, currency };
+    }
+  }
+
   const match = message.match(
-    /(?:under|below|max|budget|around|up to|to|changed.*?to|actually|make it|prefer)\s*(AED|USD|EUR|GBP|\$|€|£)?\s*([\d.,]+)\s*(k|m|million|thousand)?/i,
+    /(?:under|below|max|maximum|budget|around|up to|to|changed.*?to|actually|make it|prefer)\s*(?:around\s+)?(AED|USD|EUR|GBP|\$|€|£)?\s*([\d.,]+)\s*(k|m|million|thousand)?/i,
   ) || message.match(/(AED|USD|EUR|GBP|\$|€|£)\s*([\d.,]+)\s*(k|m|million|thousand)?/i);
 
   if (!match) return undefined;
@@ -209,10 +237,19 @@ export function extractDeterministicSignals(message: string): {
 
   const propertyTypes = KNOWN_PROPERTY_TYPES.filter((t) => new RegExp(`\\b${t}s?\\b`, "i").test(lower));
 
-  const bedMatch = lower.match(/\b(\d{1,2})\s*(?:-|\s)?(?:bed|bedroom|bedrooms|br|bhk)\b/i);
-  const bedrooms = bedMatch ? Number.parseInt(bedMatch[1], 10) : undefined;
+  const bedMatch =
+    lower.match(/\b(\d{1,2})\s*(?:-|\s)?(?:bed|bedroom|bedrooms|br|bhk)\b/i) ||
+    lower.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:bed|bedroom|bedrooms)\b/i);
+  const bedrooms = bedMatch
+    ? /^\d+$/.test(bedMatch[1])
+      ? Number.parseInt(bedMatch[1], 10)
+      : NUMBER_WORDS[bedMatch[1].toLowerCase()]
+    : undefined;
 
-  const amenities = KNOWN_AMENITIES.filter((a) => lower.includes(a));
+  const removedAmenities = KNOWN_AMENITIES.filter((a) =>
+    new RegExp(`\\b(?:forget|skip|drop|no|not|without|don't need|dont need)\\s+(?:the\\s+)?${a}\\b`, "i").test(lower),
+  );
+  const amenities = KNOWN_AMENITIES.filter((a) => lower.includes(a) && !removedAmenities.includes(a));
 
   const locations: string[] = [];
   const locPatterns = [
@@ -229,11 +266,13 @@ export function extractDeterministicSignals(message: string): {
     }
   }
 
-  const buyingVsRenting = /\b(rent|rental|lease|per month|monthly)\b/i.test(lower)
-    ? "rent"
-    : /\b(buy|purchase|own|mortgage|for sale)\b/i.test(lower)
-      ? "buy"
-      : undefined;
+  const isNegatedRent = /\b(?:not|rather than|instead of|no)\s+(?:to\s+)?(?:rent|renting|lease)\b/i.test(lower);
+  const buyingVsRenting =
+    /\b(rent|rental|lease|per month|monthly)\b/i.test(lower) && !isNegatedRent
+      ? "rent"
+      : /\b(buy|purchase|own|mortgage|for sale)\b/i.test(lower)
+        ? "buy"
+        : undefined;
 
   const investmentVsResidential = /\b(invest|investment|roi|yield|rental income)\b/i.test(lower)
     ? "investment"
@@ -247,7 +286,11 @@ export function extractDeterministicSignals(message: string): {
   const timeline = timelineMatch ? timelineMatch[1].toLowerCase() : undefined;
 
   const objections: string[] = [];
-  if (/\b(expensive|too much|over budget|pricey|cheaper|lower price|less expensive|out of budget)\b/i.test(lower)) {
+  if (
+    /\b(expensive|too much|over budget|pricey|cheaper|lower price|less expensive|out of budget|beyond my reach|above my reach|can't afford|cannot afford)\b/i.test(
+      lower,
+    )
+  ) {
     objections.push("price_too_high");
   }
   if (/\b(too small|not big enough|more bedrooms|need bigger)\b/i.test(lower)) {
@@ -258,7 +301,7 @@ export function extractDeterministicSignals(message: string): {
   }
 
   const viewingRequested =
-    /\b(arrange|book|schedule|request|set up|can we see|can i see|want to see|visit|viewing|tour|showing|appointment)\b/i.test(
+    /\b(arrange|book|schedule|request|set up|can we see|can i see|can we come|can i come|come tomorrow|want to see|visit|viewing|tour|showing|appointment)\b/i.test(
       lower,
     ) && !/\b(photos|pictures|images|video|brochure|floor\s*plan)\b/i.test(lower);
 
@@ -287,6 +330,7 @@ export function extractDeterministicSignals(message: string): {
     propertyTypes,
     bedrooms,
     amenities,
+    removedAmenities,
     locations,
     buyingVsRenting,
     investmentVsResidential,
@@ -353,6 +397,16 @@ export function updateWorkingMemoryFromTurn(
     mem.preferredLocations = Array.from(new Set([...mem.preferredLocations, ...sig.locations]));
     for (const loc of sig.locations) {
       if (!mem.statedPreferences.includes(`location:${loc}`)) mem.statedPreferences.push(`location:${loc}`);
+    }
+  }
+
+  if (sig.removedAmenities.length > 0) {
+    for (const rem of sig.removedAmenities) {
+      if (mem.amenities.includes(rem)) {
+        mem.preferenceUpdates.push({ field: "amenities", previous: rem, current: "removed", updatedAt: nowIso });
+      }
+      mem.amenities = mem.amenities.filter((a) => a !== rem);
+      mem.statedPreferences = mem.statedPreferences.filter((p) => p !== `amenity:${rem}`);
     }
   }
 
@@ -515,9 +569,14 @@ export function buildDeterministicMultiIntentResponse(params: {
   const currentProp = candidateProperties.find((p) => p.id === memory.currentPropertyId);
   const currentPrice = currentProp?.price ?? null;
 
-  // Filter alternatives: published + available, cheaper if price objection, matching location/amenities if specified
+  // Filter alternatives: published + available, excluding currentPropertyId only on objection/alternative requests
+  const excludeCurrent =
+    sig.objections.includes("price_too_high") || sig.isComparativeAlternative;
   let alternatives = candidateProperties.filter(
-    (p) => p.publishStatus === "published" && p.availabilityStatus !== "sold" && p.id !== memory.currentPropertyId,
+    (p) =>
+      p.publishStatus === "published" &&
+      p.availabilityStatus !== "sold" &&
+      (!excludeCurrent || p.id !== memory.currentPropertyId),
   );
 
   if (sig.objections.includes("price_too_high") && currentPrice !== null) {
@@ -525,10 +584,9 @@ export function buildDeterministicMultiIntentResponse(params: {
     if (cheaper.length > 0) alternatives = cheaper;
   }
   if (memory.statedBudget?.amount) {
-    const withinBudget = alternatives.filter(
+    alternatives = alternatives.filter(
       (p) => p.price !== null && p.price <= memory.statedBudget!.amount,
     );
-    if (withinBudget.length > 0) alternatives = withinBudget;
   }
   if (sig.locations.length > 0 || memory.preferredLocations.length > 0) {
     const locs = [...sig.locations, ...memory.preferredLocations].map((l) => l.toLowerCase());

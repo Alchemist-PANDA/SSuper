@@ -921,11 +921,28 @@ export async function retrievePropertyResponse(params: {
     };
   }
 
-  // 1. Check ordinal reference ("second property") or contextual pronoun ("its video", "its swimming pool", "more pictures")
+  // 1. Check ordinal reference ("second property") or previous/original/cheaper reference
   let targetProperties: PropertyRecord[] = [];
   if (intent.ordinalIndex !== null && memory.recentPropertyIds[intent.ordinalIndex]) {
     const ordProp = published.find((p) => p.id === memory.recentPropertyIds[intent.ordinalIndex!]);
     if (ordProp) targetProperties = [ordProp];
+  } else if (
+    /\b(previous\s+one|original\s+(house|villa|property|one)|first\s+one)\b/i.test(intent.normalizedQuery) &&
+    memory.recentPropertyIds.length > 0
+  ) {
+    const prevId =
+      memory.recentPropertyIds.find((id) => id !== memory.currentPropertyId) ||
+      memory.recentPropertyIds[0];
+    const prevProp = published.find((p) => p.id === prevId);
+    if (prevProp) targetProperties = [prevProp];
+  } else if (
+    /\b(cheaper\s+option|less\s+expensive\s+one|more\s+affordable\s+one)\b/i.test(intent.normalizedQuery) &&
+    published.length > 0
+  ) {
+    const sortedByPrice = [...published]
+      .filter((p) => p.price !== null && p.price > 0)
+      .sort((a, b) => (a.price || 0) - (b.price || 0));
+    if (sortedByPrice[0]) targetProperties = [sortedByPrice[0]];
   }
 
   // 1b. Check if user explicitly named a sold/reserved/draft/archived property (never substitute another property's media!)
@@ -955,7 +972,7 @@ export async function retrievePropertyResponse(params: {
 
   // 2. Score published properties against query (with per-tenant MiniSearch fuzzy fallback)
   if (targetProperties.length === 0) {
-    let scored = published
+    let scored: Array<{ prop: PropertyRecord; score: number; fuzzyMatched?: boolean }> = published
       .map((prop) => ({ prop, score: scorePropertyMatch(prop, intent) }))
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score);
@@ -982,14 +999,14 @@ export async function retrievePropertyResponse(params: {
         .filter((r) => r.score >= 1.5 && Object.keys(r.match).length >= minTermsMatched)
         .map((r) => {
           const prop = published.find((p) => p.id === r.id);
-          return prop ? { prop, score: Math.min(75, Math.round(r.score * 10)) } : null;
+          return prop ? { prop, score: Math.min(75, Math.round(r.score * 10)), fuzzyMatched: true } : null;
         })
-        .filter((item): item is { prop: PropertyRecord; score: number } => item !== null);
+        .filter((item): item is { prop: PropertyRecord; score: number; fuzzyMatched: boolean } => item !== null);
     }
 
     // Contextual pronoun or active property follow-up precedence: keep currentPropertyId unless another property explicitly matches by name/alias (score >= 80)
     if (
-      (intent.hasContextualPronoun || intent.wantsCost || intent.wantsSpecs) &&
+      (intent.hasContextualPronoun || intent.wantsCost || intent.wantsSpecs || intent.requestedTags.length > 0) &&
       memory.currentPropertyId &&
       (!scored[0] || scored[0].score < 80)
     ) {
@@ -1017,6 +1034,7 @@ export async function retrievePropertyResponse(params: {
       !isBookingIntent &&
       intent.maxPrice === null &&
       intent.minBedrooms === null &&
+      !scored[0]?.fuzzyMatched &&
       (!scored[0] || !hasSpecificPropertyMatch(scored[0].prop, intent)) &&
       hasUnmatchedSpecificToken(intent.searchTokens, published)
     ) {
@@ -1159,10 +1177,15 @@ export async function retrievePropertyResponse(params: {
       continue;
     }
 
-    // Focused single-property specs question (bedrooms, bathrooms, area, location) when not a filter search or media request
+    // Focused single-property specs question (bedrooms, bathrooms, area, location) when not a filter search or room/media request
+    const isQuantitativeSpecsQuestion =
+      /\b(how\s+many|number\s+of|size|area|sqft|sq\s*ft|square\s*feet|where\s+is|location)\b/.test(
+        intent.normalizedQuery,
+      );
     if (
       targetProperties.length === 1 &&
       intent.wantsSpecs &&
+      (intent.requestedTags.length === 0 || isQuantitativeSpecsQuestion) &&
       intent.minBedrooms === null &&
       intent.maxPrice === null &&
       intent.propertyTypeFilter === null &&

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { SQLiteD1Adapter } from "../src/db/sqlite_adapter.ts";
 import { TenantRegistry } from "../src/tenant_registry.ts";
 import { PropertyMediaService } from "../src/property_retrieval.ts";
@@ -8,7 +9,10 @@ import { createSessionCookie, signSessionId } from "../src/security.ts";
 
 const SECRET = "promptfoo-eval-session-secret-32-chars";
 
-async function runPrompt(prompt) {
+let cachedCtx = null;
+
+async function getContext() {
+  if (cachedCtx) return cachedCtx;
   const sqlite = new DatabaseSync(":memory:");
   const db = SQLiteD1Adapter.initSchema(sqlite);
   sqlite.exec(readFileSync("migrations/0003_native_crm_schema.sql", "utf8"));
@@ -59,10 +63,19 @@ async function runPrompt(prompt) {
     description: "Modern 3-bedroom villa near the beach.",
     amenities: ["beach", "pool"],
   });
+  cachedCtx = { db, registry, bizId };
+  return cachedCtx;
+}
+
+export async function runPrompt(prompt) {
+  const { db, registry, bizId } = await getContext();
 
   const sessionId = `prospect~${bizId}~${Date.now()}~${crypto.randomUUID()}`;
   const token = await signSessionId(sessionId, SECRET);
-  const turns = prompt.split(/\r?\n---\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const turns = String(prompt || "")
+    .split(/\r?\n---\r?\n|\\n---\\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   let lastReply = "";
 
   for (const msg of turns) {
@@ -93,6 +106,18 @@ async function runPrompt(prompt) {
   return lastReply;
 }
 
-const inputPrompt = process.argv[2] || "";
-const output = await runPrompt(inputPrompt);
-console.log(output);
+export default class Ai10SalesPromptfooProvider {
+  id() {
+    return "ai-10-sales-unified-pipeline";
+  }
+  async callApi(prompt) {
+    const output = await runPrompt(prompt);
+    return { output };
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const inputPrompt = process.argv[2] || "";
+  const output = await runPrompt(inputPrompt);
+  console.log(output);
+}

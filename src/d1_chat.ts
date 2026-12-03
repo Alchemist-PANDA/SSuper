@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS d1_chat_sessions (
 );
 `;
 
-let d1ChatSchemaReady = false;
+const d1ChatSchemaDbs = new WeakSet<D1Like>();
 const sessionLocks = new Map<string, Promise<void>>();
 
 async function withSessionLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
@@ -73,10 +73,10 @@ async function withSessionLock<T>(sessionId: string, fn: () => Promise<T>): Prom
 }
 
 async function ensureD1ChatSchema(db: D1Like): Promise<void> {
-  if (d1ChatSchemaReady) return;
+  if (d1ChatSchemaDbs.has(db)) return;
   try {
     await db.prepare(D1_CHAT_SCHEMA_SQL.trim()).run();
-    d1ChatSchemaReady = true;
+    d1ChatSchemaDbs.add(db);
   } catch {
     // ignore concurrent table creation
   }
@@ -436,7 +436,10 @@ export async function handleD1ChatRequest(params: {
       responseAttachments = propRes.attachments;
       providerName = "deterministic-property-retrieval";
       modelName = "hybrid-d1-retrieval";
-    } else if (propRes.handled && propRes.attachments.length > 0) {
+    } else if (
+      propRes.handled &&
+      propRes.attachments.some((a) => a.type !== "property_card")
+    ) {
       replyText = propRes.replyText;
       responseAttachments = propRes.attachments;
       providerName = "deterministic-property-retrieval";
@@ -470,7 +473,7 @@ export async function handleD1ChatRequest(params: {
   // Route pure viewing/appointment requests deterministically so live AI & zero-neuron mode are 100% consistent
   const isAppointmentIntent =
     !turnSignals.isComplexMultiIntent &&
-    /\b(arrange|book|schedule|request|set up)\b.*\b(viewing|visit|appointment|showing|meeting)\b|\b(site\s+visit|can\s+i\s+visit|visit\s+(this|that|the)\s+property)\b/i.test(
+    /\b(arrange|book|schedule|request|set up)\b.*\b(viewing|visit|appointment|showing|meeting)\b|\b(site\s+visit|can\s+i\s+visit|can\s+we\s+come|can\s+i\s+come|come\s+tomorrow|visit\s+(this|that|the)\s+property)\b/i.test(
       userMessage,
     );
   if (
