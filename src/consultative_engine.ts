@@ -536,6 +536,9 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("book an appointment") ||
     lower.includes("schedule an appointment") ||
     lower.includes("arrange an appointment") ||
+    lower.includes("can i visit") ||
+    lower.includes("visit this property") ||
+    lower.includes("visit that property") ||
     /\b(arrange|book|schedule|request|set up)\b.*\b(viewing|visit|appointment|showing)\b/.test(lower)
   ) {
     const hasValidBookingUrl = /^https?:\/\//i.test(business.identity.bookingUrl || "");

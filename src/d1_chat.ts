@@ -386,7 +386,7 @@ export async function handleD1ChatRequest(params: {
 
   // Route pure viewing/appointment requests deterministically so live AI & zero-neuron mode are 100% consistent
   const isAppointmentIntent =
-    /\b(arrange|book|schedule|request|set up)\b.*\b(viewing|visit|appointment|showing|meeting)\b|\bsite\s+visit\b/i.test(
+    /\b(arrange|book|schedule|request|set up)\b.*\b(viewing|visit|appointment|showing|meeting)\b|\b(site\s+visit|can\s+i\s+visit|visit\s+(this|that|the)\s+property)\b/i.test(
       userMessage,
     );
   if (

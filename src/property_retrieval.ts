@@ -1131,10 +1131,13 @@ export async function retrievePropertyResponse(params: {
       continue;
     }
 
-    // Focused single-property specs question (bedrooms, bathrooms, area, location) when not asking for photos/video
+    // Focused single-property specs question (bedrooms, bathrooms, area, location) when not a filter search or media request
     if (
       targetProperties.length === 1 &&
       intent.wantsSpecs &&
+      intent.minBedrooms === null &&
+      intent.maxPrice === null &&
+      intent.propertyTypeFilter === null &&
       !intent.wantsImages &&
       !intent.wantsVideo &&
       !intent.wantsFloorPlan &&
