@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { BusinessConfig } from "./config/businessConfig";
 import { resolveTenantAliasFromPath, resolveTenantSessionEndpoint } from "./runtimeConfig";
 import type { ChatMediaAttachment } from "./property_retrieval";
@@ -1154,10 +1154,10 @@ function SafeMarkdown({ text, bookingUrl }: { text: string; bookingUrl?: string 
         return (
           <p key={`blk_${bIdx}`} style={{ margin: 0 }}>
             {lines.map((l, lIdx) => (
-              <React.Fragment key={`ln_${bIdx}_${lIdx}`}>
+              <Fragment key={`ln_${bIdx}_${lIdx}`}>
                 {lIdx > 0 && <br />}
                 {renderInlineMarkdown(l, bookingUrl, `p_${bIdx}_${lIdx}`)}
-              </React.Fragment>
+              </Fragment>
             ))}
           </p>
         );
