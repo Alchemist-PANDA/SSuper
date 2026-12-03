@@ -977,7 +977,13 @@ export async function retrievePropertyResponse(params: {
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score);
 
-    if (scored.length === 0 && intent.searchTokens.length > 0 && published.length > 0) {
+    const FUZZY_STOP_WORDS = new Set([
+      "show", "me", "find", "get", "see", "view", "tell", "about", "the", "a", "an",
+      "for", "of", "in", "at", "on", "to", "with", "please", "want", "looking", "can",
+      "you", "give", "send", "share", "photos", "pictures", "images", "is", "are",
+    ]);
+    const fuzzyTokens = intent.searchTokens.filter((t) => !FUZZY_STOP_WORDS.has(t));
+    if ((scored.length === 0 || scored[0].score < 30) && fuzzyTokens.length > 0 && published.length > 0) {
       const ms = new MiniSearch<PropertyRecord>({
         fields: ["name", "location", "propertyType", "description", "aliases", "keywords", "amenities"],
         storeFields: ["id"],
@@ -993,8 +999,8 @@ export async function retrievePropertyResponse(params: {
         },
       });
       ms.addAll(published);
-      const msResults = ms.search(intent.searchTokens.join(" "));
-      const minTermsMatched = Math.max(1, Math.ceil(intent.searchTokens.length * 0.5));
+      const msResults = ms.search(fuzzyTokens.join(" "));
+      const minTermsMatched = Math.max(1, Math.ceil(fuzzyTokens.length * 0.5));
       scored = msResults
         .filter((r) => r.score >= 1.5 && Object.keys(r.match).length >= minTermsMatched)
         .map((r) => {

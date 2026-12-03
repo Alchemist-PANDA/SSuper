@@ -124,8 +124,10 @@ case "$CMD" in
     ;;
   package)
     rm -rf dist/portable-package
-    mkdir -p dist/portable-package
-    cp -R src public migrations scripts docs package.json package-lock.json tsconfig.json vite.config.ts wrangler.template.jsonc .env.example install.ps1 install.sh promptfoo.yaml dist/portable-package/
+    mkdir -p dist/portable-package/scripts dist/portable-package/docs
+    cp -R src public migrations package.json package-lock.json tsconfig.json vite.config.ts wrangler.template.jsonc .env.example install.ps1 install.sh promptfoo.yaml dist/portable-package/
+    cp scripts/backup.mjs scripts/restore.mjs scripts/promptfoo_provider.mjs dist/portable-package/scripts/
+    cp docs/OPERATIONAL_MANUAL.md dist/portable-package/docs/
     ok "Portable package staged at dist/portable-package"
     ;;
   *)

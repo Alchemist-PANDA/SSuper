@@ -152,10 +152,15 @@ switch ($Command) {
     $pkgDir = ".\dist\portable-package"
     Remove-Item $pkgDir -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
-    $include = @("src", "public", "migrations", "scripts", "docs", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "wrangler.template.jsonc", ".env.example", "install.ps1", "install.sh", "promptfoo.yaml")
+    $include = @("src", "public", "migrations", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "wrangler.template.jsonc", ".env.example", "install.ps1", "install.sh", "promptfoo.yaml")
     foreach ($item in $include) {
       if (Test-Path $item) { Copy-Item $item "$pkgDir\" -Recurse -Force }
     }
+    New-Item -ItemType Directory -Path "$pkgDir\scripts","$pkgDir\docs" -Force | Out-Null
+    foreach ($s in @("scripts\backup.mjs", "scripts\restore.mjs", "scripts\promptfoo_provider.mjs")) {
+      if (Test-Path $s) { Copy-Item $s "$pkgDir\scripts\" -Force }
+    }
+    if (Test-Path "docs\OPERATIONAL_MANUAL.md") { Copy-Item "docs\OPERATIONAL_MANUAL.md" "$pkgDir\docs\" -Force }
     Write-Ok "Portable package staged at $pkgDir"
   }
 }
