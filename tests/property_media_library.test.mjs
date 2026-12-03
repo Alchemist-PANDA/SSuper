@@ -481,3 +481,134 @@ test("13. Regression: unavailable/nonexistent villa never leaks other villa medi
   assert.ok(!fb.text.includes("/mo"), `Real estate fallback must not contain /mo SaaS pricing: ${fb.text}`);
   assert.ok(!fb.text.includes("Apex Realty"), "Must not leak inherited demo branding");
 });
+
+test("14. Zero-AI-budget deterministic 8-intent routing covers all general & property queries", async () => {
+  const { sqlite, db, registry } = setupEnv();
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS d1_chat_sessions (
+    session_id TEXT PRIMARY KEY,
+    business_id TEXT NOT NULL,
+    lead_state_json TEXT NOT NULL,
+    messages_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  const gov = new ResourceGovernor(db);
+  const svc = new PropertyMediaService(db);
+
+  const biz = await registry.createBusiness({
+    name: "Meridian Coastal Realty",
+    slug: "meridian-coastal",
+    category: "real_estate",
+    template: "real_estate",
+    status: "active",
+    crmProvider: "native",
+  });
+  await registry.updateBusinessConfig(biz.business.id, {
+    identity: {
+      ...biz.config.identity,
+      bookingUrl: "https://cal.example.com/meridian",
+      humanEmail: "advisors@meridian.test",
+      humanPhone: "+971500001234",
+    },
+  });
+
+  const pVilla = await svc.createProperty(biz.business.id, {
+    name: "Lagoon Breeze Villa",
+    propertyType: "villa",
+    location: "Dubai",
+    price: 2100000,
+    currency: "AED",
+    bedrooms: 4,
+    publishStatus: "published",
+    availabilityStatus: "available",
+  });
+  const mVid = await svc.addMediaRecord({
+    businessId: biz.business.id,
+    propertyId: pVilla.id,
+    mediaType: "video",
+    storageKind: "external",
+    externalUrl: "https://cdn.example.com/lagoon-breeze.mp4",
+    filename: "lagoon-breeze.mp4",
+    tags: ["property_tour"],
+    mimeType: "video/mp4",
+    fileSize: 0,
+  });
+
+  // Ensure ResourceGovernor schema & exhaust AI neuron budget so deterministic routing handles every turn
+  await gov.checkAndReserveAI(biz.business.id, 100);
+  await gov.recordAIUsage(biz.business.id, 100000, 100000);
+
+  const sess1 = `prospect~${biz.business.id}~${Date.now()}~${crypto.randomUUID()}`;
+  const tok1 = await signSessionId(sess1, SECRET);
+  const cookie1 = createSessionCookie(sess1, tok1).split(";")[0];
+
+  let reqIdx = 0;
+  async function askChat(sessionId, message) {
+    reqIdx += 1;
+    const res = await handleD1ChatRequest({
+      request: new Request(`https://chat.test/api/b/${biz.business.id}/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie1,
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: JSON.stringify({ sessionId, message, requestId: `req_14_${reqIdx}` }),
+      }),
+      idOrSlug: biz.business.id,
+      db,
+      registry,
+      env: { SESSION_SECRET: SECRET },
+      corsHeaders: {},
+      safetyConstraints: "",
+    });
+    assert.equal(res.status, 200);
+    const body = await res.text();
+    let text = "";
+    const attachments = [];
+    for (const line of body.split("\n")) {
+      if (!line.startsWith("data:")) continue;
+      const raw = line.slice(5).trim();
+      if (raw === "[DONE]") continue;
+      try {
+        const evt = JSON.parse(raw);
+        if (evt.type === "text-delta") text += evt.delta || "";
+        if (evt.type === "data-media-attachments" && Array.isArray(evt.data)) {
+          attachments.push(...evt.data);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return { text, attachments };
+  }
+
+  const rBook = await askChat(sess1, "Can I book a viewing?");
+  assert.ok(!/couldn't find that property/i.test(rBook.text), rBook.text);
+  assert.ok(rBook.text.includes("https://cal.example.com/meridian"), rBook.text);
+
+  const rServices = await askChat(sess1, "What services do you offer?");
+  assert.ok(!/couldn't find that property/i.test(rServices.text), rServices.text);
+  assert.ok(/Residential|Luxury|Commercial/i.test(rServices.text), rServices.text);
+
+  const rContact = await askChat(sess1, "How can I contact your team?");
+  assert.ok(!/couldn't find that property/i.test(rContact.text), rContact.text);
+  assert.ok(rContact.text.includes("advisors@meridian.test"), rContact.text);
+
+  const rRep = await askChat(sess1, "I want to speak to a sales representative.");
+  assert.ok(!/couldn't find that property/i.test(rRep.text), rRep.text);
+  assert.ok(rRep.text.includes("advisors@meridian.test"), rRep.text);
+
+  const rGeneral = await askChat(sess1, "I am interested in buying a property.");
+  assert.ok(!/couldn't find that property/i.test(rGeneral.text), rGeneral.text);
+  assert.ok(rGeneral.text.includes("Meridian Coastal Realty"), rGeneral.text);
+
+  const rVillas = await askChat(sess1, "Show me available villas.");
+  assert.ok(rVillas.text.includes("Lagoon Breeze Villa"), rVillas.text);
+
+  const rCtxVid = await askChat(sess1, "Send me its video.");
+  assert.ok(rCtxVid.attachments.some((a) => a.mediaId === mVid.id), JSON.stringify(rCtxVid));
+
+  const rMissing = await askChat(sess1, "Show pictures of a nonexistent named property.");
+  assert.ok(/couldn't find that property/i.test(rMissing.text), rMissing.text);
+  assert.equal(rMissing.attachments.length, 0);
+});

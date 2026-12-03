@@ -620,9 +620,9 @@ async function run() {
     ["Send Palm Lagoon Villa brochure", (a) => a.mediaIds.includes(m1PalmBro.id)],
     ["Show Marina Skyline Apartment photos", (a) => a.mediaIds.includes(m1MarImg.id)],
     ["Find 3 bedroom villas in Dubai under AED 2 million", (a) => a.attachments.some((x) => x.propertyName === p1Palm.name)],
-    ["What packages do you offer?", (a) => a.status === 200 && a.text.length > 20],
-    ["I would like to speak to a human rep", (a) => a.status === 200 && a.text.length > 15],
-    ["Can I book a viewing?", (a) => a.status === 200 && a.text.length > 15],
+    ["What packages do you offer?", (a) => a.status === 200 && !/couldn't find that property/i.test(a.text) && /residential|luxury|commercial|assist|offer/i.test(a.text)],
+    ["I would like to speak to a human rep", (a) => a.status === 200 && !/couldn't find that property/i.test(a.text) && /human|follow-up|contact|email|whatsapp|booking/i.test(a.text)],
+    ["Can I book a viewing?", (a) => a.status === 200 && !/couldn't find that property/i.test(a.text) && /viewing|booking|date|time|calendar|confirm/i.test(a.text)],
     ["Ambanii wale ghar ki pics bhejo", (a) => a.mediaIds.includes(m1AmbExt.id)],
   ];
   for (const [q, fn] of fbPrompts) {

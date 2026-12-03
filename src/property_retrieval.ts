@@ -849,6 +849,19 @@ export async function retrievePropertyResponse(params: {
     memory.statedBudget = { amount: intent.maxPrice };
   }
 
+  const isServiceQuestion =
+    /\b(what|which)\s+(services|packages|plans|solutions)\b|\bservices\s+do\s+you\s+offer\b|\bhow\s+do\s+you\s+help\b/.test(
+      intent.normalizedQuery,
+    );
+  const isContactOrHandoverIntent =
+    /\b(contact\s+(your\s+)?team|reach\s+(your\s+)?team|how\s+can\s+i\s+contact|speak\s+(to|with)\s+(a|an)?\s*(human|person|rep|representative|agent|advisor|manager|someone|sales\s+rep|sales\s+representative)|talk\s+to\s+(a|an)?\s*(human|person|rep|representative|agent|advisor|manager|sales\s+rep|sales\s+representative)|sales\s+representative|human\s+rep)\b/.test(
+      intent.normalizedQuery,
+    );
+  const isBookingIntent =
+    /\b(book|schedule|arrange|request)\b.*\b(viewing|visit|appointment|showing|call|meeting)\b|\b(can i|want to|like to)\s+(book|schedule)\b/.test(
+      intent.normalizedQuery,
+    );
+
   const isPropertyOrMediaRequest =
     intent.wantsImages ||
     intent.wantsVideo ||
@@ -932,9 +945,24 @@ export async function retrievePropertyResponse(params: {
       if (ctxProp) targetProperties = [ctxProp];
     }
 
-    // If user named an unknown specific property (e.g. "Atlantis Villa", "Burj Khalifa"), do not leak another villa/apartment's media
+    // Only apply unknown-property guard when genuinely requesting a specific property (never hijack general service, contact, booking, or general sales inquiries)
+    const isGenuineSpecificPropertyQuery =
+      !isServiceQuestion &&
+      !isContactOrHandoverIntent &&
+      (intent.wantsImages ||
+        intent.wantsVideo ||
+        intent.wantsFloorPlan ||
+        intent.wantsBrochure ||
+        intent.wantsAllInfo ||
+        intent.wantsMore ||
+        intent.wantsCost ||
+        intent.propertyTypeFilter !== null ||
+        /\b(show|find|send|view|check|see|is)\b/.test(intent.normalizedQuery));
+
     if (
       targetProperties.length === 0 &&
+      isGenuineSpecificPropertyQuery &&
+      !isBookingIntent &&
       intent.maxPrice === null &&
       intent.minBedrooms === null &&
       (!scored[0] || !hasSpecificPropertyMatch(scored[0].prop, intent)) &&
@@ -983,14 +1011,28 @@ export async function retrievePropertyResponse(params: {
     } else if (targetProperties.length === 0 && intent.hasContextualPronoun && memory.currentPropertyId) {
       const ctxProp = published.find((p) => p.id === memory.currentPropertyId);
       if (ctxProp) targetProperties = [ctxProp];
-    } else if (targetProperties.length === 0 && isPropertyOrMediaRequest && memory.currentPropertyId && intent.searchTokens.length <= 2) {
+    } else if (
+      targetProperties.length === 0 &&
+      isPropertyOrMediaRequest &&
+      !isBookingIntent &&
+      !isServiceQuestion &&
+      !isContactOrHandoverIntent &&
+      memory.currentPropertyId &&
+      intent.searchTokens.length <= 2
+    ) {
       const ctxProp = published.find((p) => p.id === memory.currentPropertyId);
       if (ctxProp) targetProperties = [ctxProp];
     }
   }
 
   if (targetProperties.length === 0) {
-    if (isPropertyOrMediaRequest && (intent.searchTokens.length > 0 || intent.maxPrice !== null || intent.minBedrooms !== null)) {
+    if (
+      isPropertyOrMediaRequest &&
+      !isBookingIntent &&
+      !isServiceQuestion &&
+      !isContactOrHandoverIntent &&
+      (intent.searchTokens.length > 0 || intent.maxPrice !== null || intent.minBedrooms !== null)
+    ) {
       const alternatives = published.slice(0, 3).map((p) => `• **${p.name}**${p.location ? ` (${p.location})` : ""}`).join("\n");
       memory.recentPropertyIds = published.slice(0, 3).map((p) => p.id);
       return {

@@ -478,15 +478,35 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("speak with a human") ||
     lower.includes("speak to a person") ||
     lower.includes("speak to a manager") ||
+    lower.includes("speak to a sales representative") ||
+    lower.includes("speak to a representative") ||
+    lower.includes("speak with a representative") ||
+    lower.includes("sales representative") ||
+    lower.includes("sales rep") ||
     lower.includes("human agent") ||
     lower.includes("human representative") ||
+    lower.includes("human rep") ||
+    lower.includes("contact your team") ||
+    lower.includes("reach your team") ||
+    lower.includes("how can i contact") ||
     lower.includes("hablar con un humano") ||
     lower.includes("hablar con una persona") ||
     lower.includes("parler à un humain") ||
     lower.includes("falar com um humano")
   ) {
+    const channels: string[] = [];
+    if (business.identity.humanEmail) channels.push(`email at ${business.identity.humanEmail}`);
+    if (business.identity.humanPhone) channels.push(`phone at ${business.identity.humanPhone}`);
+    if (business.identity.whatsappSupportUrl || business.identity.whatsappNumber) {
+      channels.push(`WhatsApp at ${business.identity.whatsappSupportUrl || business.identity.whatsappNumber}`);
+    }
+    if (business.identity.bookingUrl) channels.push(`the booking page: ${business.identity.bookingUrl}`);
+    const contactText =
+      channels.length > 0
+        ? ` You can connect directly via ${channels.join(", ")}.`
+        : " Please share your name and email or phone number with your consent to follow up, and our team can reach out.";
     return {
-      text: `I completely understand and respect your preference. I have recorded your request for human review; this does not confirm a notification was delivered. You can connect directly via email at ${business.identity.humanEmail}, WhatsApp at ${business.identity.whatsappSupportUrl}, or use the booking page: ${business.identity.bookingUrl}.`,
+      text: `I completely understand and respect your preference. I have recorded your request for human follow-up; this does not confirm a notification was delivered.${contactText}`,
       stage: "HUMAN_HANDOVER",
       triggerWebhook: "human_handover",
       leadUpdate: {
@@ -496,22 +516,45 @@ function generateConsultativeSalesResponseInternal(
     };
   }
 
-  // 7. READY TO BOOK / DEMO SCHEDULING (Scenario 3)
+  // 7. READY TO BOOK / VIEWING & DEMO SCHEDULING (Scenario 3)
   if (
     lower.includes("schedule a 15-minute demo") ||
     lower.includes("schedule a demo") ||
     lower.includes("book a demo") ||
     lower.includes("book a call") ||
     lower.includes("calendar link") ||
-    lower.includes("schedule a meeting")
+    lower.includes("schedule a meeting") ||
+    lower.includes("book a viewing") ||
+    lower.includes("schedule a viewing") ||
+    lower.includes("book a visit") ||
+    lower.includes("schedule a visit") ||
+    lower.includes("private viewing") ||
+    lower.includes("property viewing") ||
+    lower.includes("book an appointment") ||
+    lower.includes("schedule an appointment")
   ) {
+    if (business.identity.bookingUrl) {
+      return {
+        text: `You can view available consultation or viewing times at ${business.identity.bookingUrl}. Select a slot on that page; opening the link or expressing intent here does not confirm a booking.`,
+        stage: "CLOSE_OR_BOOK",
+        scoreDelta: 20,
+        leadUpdate: {
+          bookingIntent: true,
+          nextAction: "Schedule consultation or viewing via booking link",
+        },
+      };
+    }
+    const contactFallback = business.identity.humanEmail || business.identity.humanPhone || business.identity.whatsappNumber;
+    const contactSuffix = contactFallback
+      ? ` You can also reach our team directly at ${contactFallback}.`
+      : "";
     return {
-      text: `You can view available consultation times at ${business.identity.bookingUrl}. Select a slot on that page; opening the link or expressing intent here does not confirm a booking.`,
+      text: `I can help coordinate a viewing request for ${business.identity.name}. No booking is confirmed yet—please share your preferred date and time along with your name, email or phone number, and consent for follow-up.${contactSuffix}`,
       stage: "CLOSE_OR_BOOK",
       scoreDelta: 20,
       leadUpdate: {
         bookingIntent: true,
-        nextAction: "Schedule consultation on Google Calendar",
+        nextAction: "Collect preferred viewing date/time and contact details",
       },
     };
   }
@@ -738,13 +781,19 @@ function generateConsultativeSalesResponseInternal(
     };
   }
 
-  // 17. PRICING QUESTION (Scenario 1)
+  // 17. PRICING & SERVICES QUESTION (Scenario 1)
   if (
     lower.includes("how much do your services cost") ||
     lower.includes("how much does it cost") ||
     lower.includes("pricing") ||
     lower.includes("cost per month") ||
     lower.includes("what are your plans") ||
+    lower.includes("what services do you offer") ||
+    lower.includes("services do you offer") ||
+    lower.includes("what packages do you offer") ||
+    lower.includes("packages do you offer") ||
+    lower.includes("what do you offer") ||
+    lower.includes("how do you help") ||
     lower.includes("how much are") ||
     lower.includes("how much is") ||
     lower.includes("what does it cost")
