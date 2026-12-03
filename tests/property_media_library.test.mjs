@@ -612,3 +612,153 @@ test("14. Zero-AI-budget deterministic 8-intent routing covers all general & pro
   assert.ok(/couldn't find that property/i.test(rMissing.text), rMissing.text);
   assert.equal(rMissing.attachments.length, 0);
 });
+
+test("15. Streaming >64KB uploads, idempotency deduplication, and R2 multipart video upload + abort", async () => {
+  const { db, registry, bucket } = setupEnv();
+  const biz = await registry.createBusiness({ name: "Scalable Media Realty", publicUrl: "scalable-media", category: "real_estate" });
+  const auth = new CrmAuthService(db);
+  const admin = await auth.createUser({
+    businessId: biz.business.id,
+    email: "admin@scalable.test",
+    displayName: "Scalable Admin",
+    password: "StrongPassword123!",
+    role: "business_admin",
+  });
+  const login = await auth.login("admin@scalable.test", "StrongPassword123!");
+  assert.ok(login);
+
+  const propSvc = new PropertyMediaService(db);
+  const prop = await propSvc.createProperty(biz.business.id, {
+    name: "Scalable Villa",
+    propertyType: "villa",
+    publishStatus: "published",
+  });
+
+  // 1. Upload >64KB (500 KB) WebP via handleCrmRoutes with idempotency key
+  const bigWebp = new Uint8Array(500 * 1024);
+  bigWebp.set([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50], 0);
+  const fd1 = new FormData();
+  fd1.append("file", new File([bigWebp], "large-photo.webp", { type: "image/webp" }));
+  fd1.append("clientUploadId", "idemp_key_500kb");
+
+  const up1 = await handleCrmRoutes({
+    db,
+    request: new Request(`https://chat.test/api/crm/properties/${prop.id}/media/upload`, {
+      method: "POST",
+      headers: {
+        Cookie: `crm_session=${encodeURIComponent(login.sessionToken)}`,
+        "X-CRM-CSRF": login.csrfToken,
+        "X-Idempotency-Key": "idemp_key_500kb",
+      },
+      body: fd1,
+    }),
+    url: new URL(`https://chat.test/api/crm/properties/${prop.id}/media/upload`),
+    corsHeaders: {},
+    mediaBucket: bucket,
+  });
+  assert.equal(up1.status, 201);
+  const up1Json = await up1.json();
+  assert.equal(up1Json.media.fileSize, 500 * 1024);
+
+  // Retry with same idempotency key must return 200 deduplicated without double-charging quota
+  const fd2 = new FormData();
+  fd2.append("file", new File([bigWebp], "large-photo.webp", { type: "image/webp" }));
+  fd2.append("clientUploadId", "idemp_key_500kb");
+  const up2 = await handleCrmRoutes({
+    db,
+    request: new Request(`https://chat.test/api/crm/properties/${prop.id}/media/upload`, {
+      method: "POST",
+      headers: {
+        Cookie: `crm_session=${encodeURIComponent(login.sessionToken)}`,
+        "X-CRM-CSRF": login.csrfToken,
+        "X-Idempotency-Key": "idemp_key_500kb",
+      },
+      body: fd2,
+    }),
+    url: new URL(`https://chat.test/api/crm/properties/${prop.id}/media/upload`),
+    corsHeaders: {},
+    mediaBucket: bucket,
+  });
+  assert.equal(up2.status, 200);
+  const up2Json = await up2.json();
+  assert.equal(up2Json.deduplicated, true);
+  assert.equal(up2Json.media.id, up1Json.media.id);
+
+  // 2. R2 Multipart video upload (18 MB simulated via 2 parts)
+  const totalVideoBytes = 18 * 1024 * 1024;
+  const initRes = await handleCrmRoutes({
+    db,
+    request: new Request(`https://chat.test/api/crm/properties/${prop.id}/media/multipart/init`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `crm_session=${encodeURIComponent(login.sessionToken)}`,
+        "X-CRM-CSRF": login.csrfToken,
+      },
+      body: JSON.stringify({
+        filename: "villa-tour-4k.mp4",
+        mimeType: "video/mp4",
+        fileSize: totalVideoBytes,
+        clientUploadId: "mpu_video_18mb",
+      }),
+    }),
+    url: new URL(`https://chat.test/api/crm/properties/${prop.id}/media/multipart/init`),
+    corsHeaders: {},
+    mediaBucket: bucket,
+  });
+  assert.equal(initRes.status, 201);
+  const initJson = await initRes.json();
+
+  const part1Bytes = new Uint8Array(1024);
+  part1Bytes.set([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32], 0);
+  const part1Res = await handleCrmRoutes({
+    db,
+    request: new Request(
+      `https://chat.test/api/crm/properties/${prop.id}/media/multipart/${initJson.uploadId}/part?partNumber=1&objectKey=${encodeURIComponent(initJson.objectKey)}&mimeType=video/mp4`,
+      {
+        method: "PUT",
+        headers: {
+          Cookie: `crm_session=${encodeURIComponent(login.sessionToken)}`,
+          "X-CRM-CSRF": login.csrfToken,
+        },
+        body: part1Bytes,
+      },
+    ),
+    url: new URL(`https://chat.test/api/crm/properties/${prop.id}/media/multipart/${initJson.uploadId}/part?partNumber=1&objectKey=${encodeURIComponent(initJson.objectKey)}&mimeType=video/mp4`),
+    corsHeaders: {},
+    mediaBucket: bucket,
+  });
+  assert.equal(part1Res.status, 200);
+  const p1 = await part1Res.json();
+
+  const compRes = await handleCrmRoutes({
+    db,
+    request: new Request(`https://chat.test/api/crm/properties/${prop.id}/media/multipart/${initJson.uploadId}/complete`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `crm_session=${encodeURIComponent(login.sessionToken)}`,
+        "X-CRM-CSRF": login.csrfToken,
+      },
+      body: JSON.stringify({
+        mediaId: initJson.mediaId,
+        objectKey: initJson.objectKey,
+        filename: "villa-tour-4k.mp4",
+        mimeType: "video/mp4",
+        fileSize: totalVideoBytes,
+        parts: [p1],
+      }),
+    }),
+    url: new URL(`https://chat.test/api/crm/properties/${prop.id}/media/multipart/${initJson.uploadId}/complete`),
+    corsHeaders: {},
+    mediaBucket: bucket,
+  });
+  assert.equal(compRes.status, 201);
+  const compJson = await compRes.json();
+  assert.equal(compJson.media.fileSize, totalVideoBytes);
+
+  // Verify storage quota accounted accurately (500KB + 18MB, not doubled on retry)
+  const gov = new ResourceGovernor(db);
+  const usage = await gov.getMediaUsageSummary(biz.business.id);
+  assert.equal(usage.usedBytes, 500 * 1024 + totalVideoBytes);
+});

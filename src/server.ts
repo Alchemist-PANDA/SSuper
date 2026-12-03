@@ -1079,8 +1079,20 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
-    // Guard body size on non-GET
-    if (request.body && request.method !== "GET" && request.method !== "HEAD") {
+    const isStreamingMediaUpload =
+      (request.method === "POST" || request.method === "PUT") &&
+      /^\/api\/crm\/properties\/[^/]+\/media\/(upload|multipart(\/.*)?)$/.test(url.pathname);
+
+    // Guard body size on non-GET JSON/API requests; stream authenticated binary media uploads without buffering in 64KB middleware
+    if (isStreamingMediaUpload) {
+      const contentLen = Number(request.headers.get("Content-Length") || 0);
+      if (Number.isFinite(contentLen) && contentLen > 32 * 1024 * 1024) {
+        return Response.json(
+          { error: "Upload request exceeds the 32 MiB single-request HTTP limit. Large videos (>15 MiB) must use multipart parts." },
+          { status: 413 },
+        );
+      }
+    } else if (request.body && request.method !== "GET" && request.method !== "HEAD") {
       const reader = request.body.getReader();
       const chunks: Uint8Array[] = [];
       let size = 0;

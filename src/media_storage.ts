@@ -22,6 +22,22 @@ export interface R2ObjectBodyLike {
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
+export interface R2UploadedPart {
+  partNumber: number;
+  etag: string;
+}
+
+export interface R2MultipartUploadLike {
+  uploadId: string;
+  key: string;
+  uploadPart(
+    partNumber: number,
+    value: ArrayBuffer | ArrayBufferView | ReadableStream<Uint8Array> | string,
+  ): Promise<R2UploadedPart>;
+  complete(uploadedParts: R2UploadedPart[]): Promise<{ key: string; size: number }>;
+  abort(): Promise<void>;
+}
+
 export interface R2BucketLike {
   put(
     key: string,
@@ -37,6 +53,14 @@ export interface R2BucketLike {
   ): Promise<R2ObjectBodyLike | null>;
   head(key: string): Promise<{ key: string; size: number } | null>;
   delete(key: string | string[]): Promise<void>;
+  createMultipartUpload?(
+    key: string,
+    options?: {
+      httpMetadata?: { contentType?: string; cacheControl?: string };
+      customMetadata?: Record<string, string>;
+    },
+  ): Promise<R2MultipartUploadLike>;
+  resumeMultipartUpload?(key: string, uploadId: string): R2MultipartUploadLike;
 }
 
 /**
@@ -115,9 +139,66 @@ export class InMemoryR2Bucket implements R2BucketLike {
     };
   }
 
+  private multipartUploads = new Map<
+    string,
+    { key: string; contentType?: string; parts: Map<number, Uint8Array> }
+  >();
+
   async delete(key: string | string[]) {
     const keys = Array.isArray(key) ? key : [key];
     for (const k of keys) this.store.delete(k);
+  }
+
+  async createMultipartUpload(
+    key: string,
+    options?: { httpMetadata?: { contentType?: string; cacheControl?: string } },
+  ): Promise<R2MultipartUploadLike> {
+    const uploadId = `mpu_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    this.multipartUploads.set(uploadId, {
+      key,
+      contentType: options?.httpMetadata?.contentType,
+      parts: new Map(),
+    });
+    return this.resumeMultipartUpload(key, uploadId);
+  }
+
+  resumeMultipartUpload(key: string, uploadId: string): R2MultipartUploadLike {
+    const store = this.store;
+    const multipartUploads = this.multipartUploads;
+    return {
+      uploadId,
+      key,
+      async uploadPart(partNumber, value) {
+        const rec = multipartUploads.get(uploadId);
+        if (!rec) throw new Error("Multipart upload not found");
+        let bytes: Uint8Array;
+        if (typeof value === "string") bytes = new TextEncoder().encode(value);
+        else if (value instanceof ArrayBuffer) bytes = new Uint8Array(value);
+        else if (ArrayBuffer.isView(value)) bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+        else bytes = new Uint8Array(await new Response(value).arrayBuffer());
+        rec.parts.set(partNumber, bytes);
+        return { partNumber, etag: `etag_${partNumber}_${bytes.byteLength}` };
+      },
+      async complete(uploadedParts) {
+        const rec = multipartUploads.get(uploadId);
+        if (!rec) throw new Error("Multipart upload not found");
+        const ordered = [...uploadedParts].sort((a, b) => a.partNumber - b.partNumber);
+        const chunks = ordered.map((p) => rec.parts.get(p.partNumber) || new Uint8Array(0));
+        const total = chunks.reduce((s, c) => s + c.byteLength, 0);
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) {
+          merged.set(c, offset);
+          offset += c.byteLength;
+        }
+        store.set(key, { bytes: merged, contentType: rec.contentType });
+        multipartUploads.delete(uploadId);
+        return { key, size: total };
+      },
+      async abort() {
+        multipartUploads.delete(uploadId);
+      },
+    };
   }
 }
 
@@ -139,7 +220,7 @@ export function sanitizeFilename(raw: string): string {
   return (cleaned || "media").slice(0, 120);
 }
 
-function verifyMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
+export function verifyMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
   if (bytes.byteLength < 8) return false;
   if (mimeType === "image/webp") {
     // RIFF....WEBP
@@ -207,7 +288,7 @@ export function validateMediaUpload(input: {
     spec.kind === "image"
       ? MEDIA_QUOTA_CAPS.maxImageBytes
       : spec.kind === "video"
-        ? MEDIA_QUOTA_CAPS.maxVideoBytes
+        ? MEDIA_QUOTA_CAPS.maxSingleVideoUploadBytes
         : MEDIA_QUOTA_CAPS.maxDocumentBytes;
 
   if (input.bytes.byteLength === 0 || input.bytes.byteLength > maxBytes) {

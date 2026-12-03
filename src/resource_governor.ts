@@ -36,13 +36,17 @@ export const GOVERNOR_SAFETY_CAPS = {
 } as const;
 
 export const MEDIA_QUOTA_CAPS = {
-  accountMaxBytes: 8 * 1024 * 1024 * 1024, // 8 GB aggregate ceiling (under 10 GB R2 free tier)
-  perBusinessMaxBytes: 800 * 1024 * 1024, // 800 MB default per business
+  accountMaxBytes: 8 * 1024 * 1024 * 1024, // 8 GiB aggregate ceiling (under 10 GB R2 free tier)
+  perBusinessMaxBytes: 800 * 1024 * 1024, // 800 MiB default per business
   accountClassAOpsPerMonth: 500_000, // 50% of 1M/month R2 Class A free tier
   accountClassBOpsPerMonth: 5_000_000, // 50% of 10M/month R2 Class B free tier
-  maxImageBytes: 2 * 1024 * 1024, // 2 MB compressed image ceiling
-  maxVideoBytes: 15 * 1024 * 1024, // 15 MB video upload ceiling
-  maxDocumentBytes: 10 * 1024 * 1024, // 10 MB PDF/brochure ceiling
+  maxOriginalImageBytes: 30 * 1024 * 1024, // 30 MiB client-selected original photograph ceiling
+  targetOptimizedImageBytes: 800 * 1024, // 800 KB target for adaptive WebP optimization
+  maxImageBytes: 2 * 1024 * 1024, // 2 MiB maximum stored/optimized image ceiling
+  maxVideoBytes: 100 * 1024 * 1024, // 100 MiB video ceiling (single-POST <= 15 MiB, R2 multipart > 15 MiB)
+  maxSingleVideoUploadBytes: 15 * 1024 * 1024, // 15 MiB single-request video ceiling
+  maxDocumentBytes: 30 * 1024 * 1024, // 30 MiB PDF/brochure ceiling
+  maxSingleUploadRequestBytes: 32 * 1024 * 1024, // 32 MiB HTTP request ceiling (includes multipart overhead)
 } as const;
 
 export const MEDIA_STORAGE_USAGE_SQL = `

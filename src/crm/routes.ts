@@ -10,13 +10,16 @@ import { CrmDataService } from "./data";
 import { CRM_MIGRATION_SQL, parseMigrationStatements } from "./schema";
 import type { D1Like } from "../tenant_registry";
 import { PropertyMediaService, suggestMediaTags } from "../property_retrieval";
-import { ResourceGovernor } from "../resource_governor";
+import { ResourceGovernor, MEDIA_QUOTA_CAPS } from "../resource_governor";
 import {
   buildPropertyMediaKey,
+  sanitizeFilename,
   serveR2MediaWithRange,
   validateExternalMediaUrl,
   validateMediaUpload,
+  verifyMagicBytes,
   type R2BucketLike,
+  type R2UploadedPart,
 } from "../media_storage";
 
 /** Constant-time string comparison */
@@ -870,6 +873,20 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       return error(validation.error || "Invalid media file", 400);
     }
 
+    const idempotencyKey =
+      request.headers.get("X-Idempotency-Key")?.trim() ||
+      String(formData.get("clientUploadId") || "").trim();
+    const mediaId = idempotencyKey
+      ? `med_${(await sha256(`${targetBiz}:${propertyId}:${idempotencyKey}`)).slice(0, 16)}`
+      : `med_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
+    if (idempotencyKey) {
+      const existingMedia = await propSvc.getMediaRecord(targetBiz, mediaId);
+      if (existingMedia) {
+        return json({ media: existingMedia, deduplicated: true }, 200);
+      }
+    }
+
     const governor = new ResourceGovernor(db);
     let reservation: { allowed: boolean; reason?: string };
     try {
@@ -881,7 +898,6 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       return error(reservation.reason || "Media storage quota exceeded", 429);
     }
 
-    const mediaId = `med_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const objectKey = buildPropertyMediaKey(targetBiz, propertyId, mediaId, validation.ext);
 
     try {
@@ -927,6 +943,193 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       await ctx.mediaBucket.delete(objectKey).catch(() => undefined);
       return error(err instanceof Error ? `Failed to save media record: ${err.message}` : "Failed to save media record", 500);
     }
+  }
+
+  // R2 Multipart Video Upload (for videos > 15 MiB up to 100 MiB)
+  const mpuInitMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)\/media\/multipart\/init$/);
+  if (mpuInitMatch && request.method === "POST") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+    if (!ctx.mediaBucket || !ctx.mediaBucket.createMultipartUpload) {
+      return error("Multipart R2 upload is not available on this environment", 503);
+    }
+    const propertyId = mpuInitMatch[1];
+    const propSvc = new PropertyMediaService(db);
+    const property = await propSvc.getProperty(targetBiz, propertyId);
+    if (!property) return error("Property not found", 404);
+
+    const body = (await request.json().catch(() => null)) as {
+      filename?: string;
+      mimeType?: string;
+      fileSize?: number;
+      clientUploadId?: string;
+    } | null;
+    if (!body) return error("Invalid JSON body", 400);
+
+    const mime = (body.mimeType || "").toLowerCase().split(";")[0].trim();
+    if (mime !== "video/mp4" && mime !== "video/webm") {
+      return error("Multipart upload supports MP4 and WebM videos only.", 400);
+    }
+    const fileSize = Number(body.fileSize || 0);
+    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MEDIA_QUOTA_CAPS.maxVideoBytes) {
+      return error(
+        `Video size (${Math.ceil(fileSize / (1024 * 1024))} MiB) exceeds the ${Math.round(MEDIA_QUOTA_CAPS.maxVideoBytes / (1024 * 1024))} MiB limit.`,
+        400,
+      );
+    }
+
+    const partSizeBytes = 6 * 1024 * 1024;
+    const expectedParts = Math.max(1, Math.ceil(fileSize / partSizeBytes));
+    const idempKey = body.clientUploadId?.trim() || "";
+    const mediaId = idempKey
+      ? `med_${(await sha256(`${targetBiz}:${propertyId}:${idempKey}`)).slice(0, 16)}`
+      : `med_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
+    if (idempKey) {
+      const existingMedia = await propSvc.getMediaRecord(targetBiz, mediaId);
+      if (existingMedia) {
+        return json({ media: existingMedia, deduplicated: true }, 200);
+      }
+    }
+
+    const governor = new ResourceGovernor(db);
+    const reservation = await governor.reserveMediaStorage(targetBiz, fileSize, expectedParts + 2);
+    if (!reservation.allowed) {
+      return error(reservation.reason || "Media storage quota exceeded", 429);
+    }
+
+    const ext = mime === "video/webm" ? "webm" : "mp4";
+    const objectKey = buildPropertyMediaKey(targetBiz, propertyId, mediaId, ext);
+    try {
+      const mpu = await ctx.mediaBucket.createMultipartUpload(objectKey, {
+        httpMetadata: { contentType: mime },
+        customMetadata: { businessId: targetBiz, propertyId, mediaId },
+      });
+      return json({ uploadId: mpu.uploadId, mediaId, objectKey, partSizeBytes }, 201);
+    } catch (err) {
+      await governor.releaseMediaStorage(targetBiz, fileSize, 0).catch(() => undefined);
+      return error(err instanceof Error ? `Failed to initialize multipart upload: ${err.message}` : "Failed to initialize multipart upload", 500);
+    }
+  }
+
+  const mpuPartMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)\/media\/multipart\/([^/]+)\/part$/);
+  if (mpuPartMatch && request.method === "PUT") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+    if (!ctx.mediaBucket || !ctx.mediaBucket.resumeMultipartUpload) {
+      return error("Multipart R2 upload is not available", 503);
+    }
+    const propertyId = mpuPartMatch[1];
+    const uploadId = decodeURIComponent(mpuPartMatch[2]);
+    const partNumber = Number(url.searchParams.get("partNumber") || 0);
+    const objectKey = url.searchParams.get("objectKey") || "";
+    const mimeType = (url.searchParams.get("mimeType") || "video/mp4").toLowerCase();
+    if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 1000) {
+      return error("Invalid partNumber", 400);
+    }
+    if (!objectKey.startsWith(`tenants/${targetBiz}/properties/${propertyId}/`)) {
+      return error("Forbidden: Invalid object key scope", 403);
+    }
+    if (!request.body) return error("Missing part body", 400);
+
+    try {
+      const mpu = ctx.mediaBucket.resumeMultipartUpload(objectKey, uploadId);
+      let partPayload: ArrayBuffer | ReadableStream<Uint8Array> = request.body;
+      if (partNumber === 1) {
+        const buf = await request.arrayBuffer();
+        if (!verifyMagicBytes(new Uint8Array(buf), mimeType)) {
+          return error(`Video signature does not match declared MIME type "${mimeType}".`, 400);
+        }
+        partPayload = buf;
+      }
+      const uploaded = await mpu.uploadPart(partNumber, partPayload);
+      return json(uploaded, 200);
+    } catch (err) {
+      return error(err instanceof Error ? `Part ${partNumber} failed: ${err.message}` : "Part upload failed", 500);
+    }
+  }
+
+  const mpuCompleteMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)\/media\/multipart\/([^/]+)\/complete$/);
+  if (mpuCompleteMatch && request.method === "POST") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+    if (!ctx.mediaBucket || !ctx.mediaBucket.resumeMultipartUpload) {
+      return error("Multipart R2 upload is not available", 503);
+    }
+    const propertyId = mpuCompleteMatch[1];
+    const uploadId = decodeURIComponent(mpuCompleteMatch[2]);
+    const propSvc = new PropertyMediaService(db);
+    const property = await propSvc.getProperty(targetBiz, propertyId);
+    if (!property) return error("Property not found", 404);
+
+    const body = (await request.json().catch(() => null)) as {
+      mediaId?: string;
+      objectKey?: string;
+      filename?: string;
+      mimeType?: string;
+      fileSize?: number;
+      caption?: string;
+      tags?: string[];
+      isCustomerVisible?: boolean;
+      parts?: R2UploadedPart[];
+    } | null;
+    if (!body || !body.objectKey || !Array.isArray(body.parts) || body.parts.length === 0) {
+      return error("Invalid multipart completion payload", 400);
+    }
+    if (!body.objectKey.startsWith(`tenants/${targetBiz}/properties/${propertyId}/`)) {
+      return error("Forbidden: Invalid object key scope", 403);
+    }
+
+    const fileSize = Number(body.fileSize || 0);
+    const mime = (body.mimeType || "video/mp4").toLowerCase().split(";")[0].trim();
+    const governor = new ResourceGovernor(db);
+    try {
+      const mpu = ctx.mediaBucket.resumeMultipartUpload(body.objectKey, uploadId);
+      await mpu.complete(body.parts);
+      await governor.commitMediaStorage(targetBiz, fileSize, fileSize);
+
+      const cleanName = sanitizeFilename(body.filename || "video.mp4");
+      const finalTags =
+        body.tags && body.tags.length > 0
+          ? body.tags
+          : suggestMediaTags(cleanName, body.caption || "", "video");
+
+      const media = await propSvc.addMediaRecord({
+        id: body.mediaId,
+        businessId: targetBiz,
+        propertyId,
+        mediaType: "video",
+        storageKind: "r2",
+        r2ObjectKey: body.objectKey,
+        filename: cleanName,
+        caption: body.caption || "",
+        tags: finalTags,
+        mimeType: mime,
+        fileSize,
+        isCustomerVisible: body.isCustomerVisible !== false,
+      });
+      return json({ media }, 201);
+    } catch (err) {
+      await governor.releaseMediaStorage(targetBiz, fileSize, 0).catch(() => undefined);
+      await ctx.mediaBucket.delete(body.objectKey).catch(() => undefined);
+      return error(err instanceof Error ? `Failed to complete multipart upload: ${err.message}` : "Failed to complete multipart upload", 500);
+    }
+  }
+
+  const mpuAbortMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)\/media\/multipart\/([^/]+)$/);
+  if (mpuAbortMatch && request.method === "DELETE") {
+    if (!hasPermission(user.role as CrmRole, "crm.leads.write")) return error("Forbidden", 403);
+    const propertyId = mpuAbortMatch[1];
+    const uploadId = decodeURIComponent(mpuAbortMatch[2]);
+    const objectKey = url.searchParams.get("objectKey") || "";
+    const fileSize = Number(url.searchParams.get("fileSize") || 0);
+    if (!objectKey.startsWith(`tenants/${targetBiz}/properties/${propertyId}/`)) {
+      return error("Forbidden: Invalid object key scope", 403);
+    }
+    if (ctx.mediaBucket?.resumeMultipartUpload) {
+      await ctx.mediaBucket.resumeMultipartUpload(objectKey, uploadId).abort().catch(() => undefined);
+    }
+    if (fileSize > 0) {
+      await new ResourceGovernor(db).releaseMediaStorage(targetBiz, fileSize, 0).catch(() => undefined);
+    }
+    return json({ aborted: true }, 200);
   }
 
   const propExtMatch = url.pathname.match(/^\/api\/crm\/properties\/([^/]+)\/media\/external$/);

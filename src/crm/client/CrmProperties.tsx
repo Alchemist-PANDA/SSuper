@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useCrm } from "./CrmContext";
 import { MEDIA_TAG_CATEGORIES, suggestMediaTags } from "../../property_retrieval";
 import {
@@ -64,54 +64,147 @@ interface StorageUsage {
   r2Enabled: boolean;
 }
 
-/**
- * Client-side WebP compression: resizes images to max ~1600px and strips EXIF metadata.
- */
-async function compressImageToWebP(file: File): Promise<File> {
-  const isImage = file.type.startsWith("image/") || /\.(webp|jpe?g|png)$/i.test(file.name);
-  if (!isImage || file.type === "image/gif") return file;
-  return new Promise((resolve) => {
-    const img = new Image();
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      const encode = (maxDim: number, quality: number) =>
-        new Promise<Blob | null>((resBlob) => {
-          let { width, height } = img;
-          if (width > maxDim || height > maxDim) {
-            if (width >= height) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            } else {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          const canvas = document.createElement("canvas");
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext("2d");
-          if (!ctx) return resBlob(null);
-          ctx.drawImage(img, 0, 0, width, height);
-          canvas.toBlob((blob) => resBlob(blob), "image/webp", quality);
-        });
+const MAX_ORIGINAL_IMAGE_BYTES = 30 * 1024 * 1024; // 30 MiB
+const TARGET_OPTIMIZED_IMAGE_BYTES = 800 * 1024; // 800 KB
+const MAX_OPTIMIZED_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MiB
+const MAX_SINGLE_VIDEO_BYTES = 15 * 1024 * 1024; // 15 MiB
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MiB (via R2 multipart)
+const MAX_PDF_BYTES = 30 * 1024 * 1024; // 30 MiB
 
-      void (async () => {
-        let blob = await encode(1600, 0.82);
-        if (blob && blob.size > 1_900_000) {
-          blob = (await encode(1280, 0.68)) || blob;
+interface UploadQueueItem {
+  id: string;
+  propertyId: string;
+  originalFile: File;
+  originalSize: number;
+  optimizedSize: number | null;
+  status: "pending" | "optimizing" | "uploading" | "done" | "error" | "cancelled";
+  progress: number;
+  detail: string;
+  tags: string[];
+}
+
+function isImageFile(file: File): boolean {
+  return file.type.startsWith("image/") || /\.(webp|jpe?g|png|gif)$/i.test(file.name);
+}
+
+function isVideoFile(file: File): boolean {
+  return file.type.startsWith("video/") || /\.(mp4|webm)$/i.test(file.name);
+}
+
+function isPdfFile(file: File): boolean {
+  return file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+}
+
+/**
+ * Adaptive client-side WebP optimization:
+ * - Accepts originals up to 30 MiB
+ * - Skips re-encoding already-optimized WebP files <= 800 KB
+ * - Preserves aspect ratio without cropping and strips EXIF metadata
+ * - Progressively reduces quality/dimensions (1600px -> 1280px -> 1024px) to hit <= 800 KB / <= 2 MiB
+ */
+async function optimizeImageForUpload(file: File): Promise<{ file: File; skippedRecompression: boolean }> {
+  if (file.size > MAX_ORIGINAL_IMAGE_BYTES) {
+    throw new Error(`Original image (${formatBytes(file.size)}) exceeds the 30 MiB client limit.`);
+  }
+  if (file.type === "image/gif") {
+    if (file.size > MAX_OPTIMIZED_IMAGE_BYTES) {
+      throw new Error(`GIF (${formatBytes(file.size)}) exceeds the 2 MiB limit.`);
+    }
+    return { file, skippedRecompression: true };
+  }
+  const isWebp = file.type === "image/webp" || /\.webp$/i.test(file.name);
+  if (isWebp && file.size <= TARGET_OPTIMIZED_IMAGE_BYTES) {
+    return { file, skippedRecompression: true };
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  let fallbackImg: HTMLImageElement | null = null;
+  let srcW = 0;
+  let srcH = 0;
+
+  try {
+    if (typeof createImageBitmap === "function") {
+      bitmap = await createImageBitmap(file);
+      srcW = bitmap.width;
+      srcH = bitmap.height;
+    }
+  } catch {
+    bitmap = null;
+  }
+
+  if (!bitmap) {
+    fallbackImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error(`Unable to decode "${file.name}". Please ensure it is a valid JPG, PNG, or WebP image.`));
+      };
+      img.src = url;
+    });
+    srcW = fallbackImg.width;
+    srcH = fallbackImg.height;
+  }
+
+  try {
+    const passes = [
+      { maxDim: 1600, quality: 0.82 },
+      { maxDim: 1600, quality: 0.72 },
+      { maxDim: 1280, quality: 0.65 },
+      { maxDim: 1024, quality: 0.55 },
+    ];
+    let bestBlob: Blob | null = null;
+
+    for (const pass of passes) {
+      let width = srcW;
+      let height = srcH;
+      if (width > pass.maxDim || height > pass.maxDim) {
+        if (width >= height) {
+          height = Math.round((height * pass.maxDim) / width);
+          width = pass.maxDim;
+        } else {
+          width = Math.round((width * pass.maxDim) / height);
+          height = pass.maxDim;
         }
-        if (!blob) return resolve(file);
-        const baseName = file.name.replace(/\.[^.]+$/, "");
-        resolve(new File([blob], `${baseName}.webp`, { type: "image/webp" }));
-      })();
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, width);
+      canvas.height = Math.max(1, height);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Browser canvas 2D context unavailable for image optimization.");
+      if (bitmap) ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      else if (fallbackImg) ctx.drawImage(fallbackImg, 0, 0, canvas.width, canvas.height);
+
+      const blob = await new Promise<Blob | null>((res) =>
+        canvas.toBlob((b) => res(b), "image/webp", pass.quality),
+      );
+      canvas.width = 0;
+      canvas.height = 0;
+      if (!blob) continue;
+      if (!bestBlob || blob.size < bestBlob.size) bestBlob = blob;
+      if (blob.size <= TARGET_OPTIMIZED_IMAGE_BYTES) break;
+    }
+
+    if (!bestBlob) {
+      throw new Error(`Failed to encode "${file.name}" to WebP.`);
+    }
+    if (bestBlob.size > MAX_OPTIMIZED_IMAGE_BYTES) {
+      throw new Error(
+        `Optimized image (${formatBytes(bestBlob.size)}) still exceeds the 2 MiB stored limit. Try a smaller resolution.`,
+      );
+    }
+    const baseName = file.name.replace(/\.[^.]+$/, "");
+    return {
+      file: new File([bestBlob], `${baseName}.webp`, { type: "image/webp" }),
+      skippedRecompression: false,
     };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(file);
-    };
-    img.src = url;
-  });
+  } finally {
+    bitmap?.close();
+  }
 }
 
 function formatBytes(bytes: number): string {
@@ -121,7 +214,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function CrmProperties() {
-  const { activeBusinessId, apiFetch } = useCrm();
+  const { user, csrfToken, activeBusinessId, apiFetch } = useCrm();
   const [properties, setProperties] = useState<PropertyItem[]>([]);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -146,8 +239,8 @@ export function CrmProperties() {
 
   // Selected Property for Media Drawer
   const [activeProp, setActiveProp] = useState<PropertyItem | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
+  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
+  const abortRefs = useRef<Map<string, () => void>>(new Map());
   const [batchTags, setBatchTags] = useState<string[]>([]);
   const [extUrl, setExtUrl] = useState("");
   const [extType, setExtType] = useState<"image" | "video" | "floor_plan" | "brochure" | "document">("image");
@@ -278,71 +371,287 @@ export function CrmProperties() {
     }
   };
 
+  const updateQueueItem = useCallback((id: string, patch: Partial<UploadQueueItem>) => {
+    setUploadQueue((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  }, []);
+
+  const uploadSingleQueueItem = useCallback(
+    async (item: UploadQueueItem): Promise<boolean> => {
+      const controller = new AbortController();
+      let cancelled = false;
+      abortRefs.current.set(item.id, () => {
+        cancelled = true;
+        controller.abort();
+      });
+
+      const parseHttpError = (status: number, rawText: string) => {
+        let serverError = "";
+        try {
+          const parsed = JSON.parse(rawText) as { error?: string };
+          if (parsed?.error) serverError = parsed.error;
+        } catch {
+          // Non-JSON response
+        }
+        return (
+          serverError ||
+          (status === 413
+            ? "File exceeds the 32 MiB HTTP upload limit."
+            : status === 401
+              ? "Your CRM session expired. Please sign in again."
+              : status === 403
+                ? "Permission or CSRF check failed. Refresh and try again."
+                : `Server returned HTTP ${status}${rawText ? `: ${rawText.slice(0, 120)}` : ""}`)
+        );
+      };
+
+      try {
+        let fileToUpload = item.originalFile;
+        if (isImageFile(item.originalFile)) {
+          updateQueueItem(item.id, { status: "optimizing", progress: 0, detail: "Optimizing to WebP..." });
+          const opt = await optimizeImageForUpload(item.originalFile);
+          if (cancelled) return false;
+          fileToUpload = opt.file;
+          updateQueueItem(item.id, {
+            optimizedSize: fileToUpload.size,
+            detail: opt.skippedRecompression
+              ? `Ready (${formatBytes(fileToUpload.size)} WebP)`
+              : `${formatBytes(item.originalSize)} → ${formatBytes(fileToUpload.size)} WebP`,
+          });
+        } else if (isVideoFile(item.originalFile)) {
+          if (item.originalFile.size > MAX_VIDEO_BYTES) {
+            throw new Error(`Video (${formatBytes(item.originalFile.size)}) exceeds the 100 MiB limit.`);
+          }
+          updateQueueItem(item.id, { optimizedSize: item.originalFile.size });
+        } else if (isPdfFile(item.originalFile)) {
+          if (item.originalFile.size > MAX_PDF_BYTES) {
+            throw new Error(`PDF (${formatBytes(item.originalFile.size)}) exceeds the 30 MiB limit.`);
+          }
+          updateQueueItem(item.id, { optimizedSize: item.originalFile.size });
+        } else {
+          throw new Error(`Unsupported file type "${item.originalFile.type || item.originalFile.name}". Allowed: JPG, PNG, WebP, GIF, MP4, WebM, PDF.`);
+        }
+
+        if (cancelled) return false;
+        const suggested = suggestMediaTags(fileToUpload.name, "", undefined);
+        const combinedTags = Array.from(new Set([...item.tags, ...suggested]));
+
+        // Large videos (> 15 MiB) stream via R2 Multipart Upload in 6 MiB chunks
+        if (isVideoFile(fileToUpload) && fileToUpload.size > MAX_SINGLE_VIDEO_BYTES) {
+          const mime = fileToUpload.type || (fileToUpload.name.toLowerCase().endsWith(".webm") ? "video/webm" : "video/mp4");
+          updateQueueItem(item.id, { status: "uploading", progress: 1, detail: "Initializing multipart upload..." });
+          const initRes = await apiFetch(
+            `/api/crm/properties/${item.propertyId}/media/multipart/init${bizQuery ? `?${bizQuery}` : ""}`,
+            {
+              method: "POST",
+              signal: controller.signal,
+              body: JSON.stringify({
+                filename: fileToUpload.name,
+                mimeType: mime,
+                fileSize: fileToUpload.size,
+                clientUploadId: item.id,
+              }),
+            },
+          );
+          if (!initRes.ok) {
+            throw new Error(parseHttpError(initRes.status, await initRes.text().catch(() => "")));
+          }
+          const initData = (await initRes.json()) as {
+            deduplicated?: boolean;
+            uploadId?: string;
+            mediaId?: string;
+            objectKey?: string;
+            partSizeBytes?: number;
+          };
+          if (initData.deduplicated) {
+            updateQueueItem(item.id, { status: "done", progress: 100, detail: "Uploaded (deduplicated)" });
+            return true;
+          }
+
+          const { uploadId, mediaId, objectKey, partSizeBytes = 6 * 1024 * 1024 } = initData;
+          const totalParts = Math.ceil(fileToUpload.size / partSizeBytes);
+          const uploadedParts: { partNumber: number; etag: string }[] = [];
+
+          try {
+            for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
+              if (cancelled) throw new Error("Upload cancelled");
+              const start = (partNumber - 1) * partSizeBytes;
+              const end = Math.min(fileToUpload.size, start + partSizeBytes);
+              const slice = fileToUpload.slice(start, end);
+              updateQueueItem(item.id, {
+                status: "uploading",
+                progress: Math.round(((partNumber - 1) / totalParts) * 95),
+                detail: `Uploading part ${partNumber}/${totalParts}...`,
+              });
+
+              const partHeaders: Record<string, string> = {};
+              if (csrfToken) partHeaders["X-CRM-CSRF"] = csrfToken;
+              if (user?.role === "platform_owner" && activeBusinessId) partHeaders["X-Business-Id"] = activeBusinessId;
+
+              const partUrl = `/api/crm/properties/${item.propertyId}/media/multipart/${encodeURIComponent(uploadId!)}/part?partNumber=${partNumber}&objectKey=${encodeURIComponent(objectKey!)}&mimeType=${encodeURIComponent(mime)}${bizQuery ? `&${bizQuery}` : ""}`;
+              const partRes = await fetch(partUrl, {
+                method: "PUT",
+                headers: partHeaders,
+                credentials: "include",
+                body: slice,
+                signal: controller.signal,
+              });
+              if (!partRes.ok) {
+                throw new Error(parseHttpError(partRes.status, await partRes.text().catch(() => "")));
+              }
+              uploadedParts.push((await partRes.json()) as { partNumber: number; etag: string });
+            }
+
+            const compRes = await apiFetch(
+              `/api/crm/properties/${item.propertyId}/media/multipart/${encodeURIComponent(uploadId!)}/complete${bizQuery ? `?${bizQuery}` : ""}`,
+              {
+                method: "POST",
+                signal: controller.signal,
+                body: JSON.stringify({
+                  mediaId,
+                  objectKey,
+                  filename: fileToUpload.name,
+                  mimeType: mime,
+                  fileSize: fileToUpload.size,
+                  tags: combinedTags,
+                  parts: uploadedParts,
+                }),
+              },
+            );
+            if (!compRes.ok) {
+              throw new Error(parseHttpError(compRes.status, await compRes.text().catch(() => "")));
+            }
+            updateQueueItem(item.id, { status: "done", progress: 100, detail: `Uploaded (${formatBytes(fileToUpload.size)})` });
+            return true;
+          } catch (mpuErr) {
+            await apiFetch(
+              `/api/crm/properties/${item.propertyId}/media/multipart/${encodeURIComponent(uploadId!)}?objectKey=${encodeURIComponent(objectKey!)}&fileSize=${fileToUpload.size}${bizQuery ? `&${bizQuery}` : ""}`,
+              { method: "DELETE" },
+            ).catch(() => undefined);
+            throw mpuErr;
+          }
+        }
+
+        // Standard single-request streaming upload (images, PDFs <= 30 MiB, videos <= 15 MiB) via XHR for real % progress
+        updateQueueItem(item.id, { status: "uploading", progress: 0 });
+        const fd = new FormData();
+        fd.append("file", fileToUpload);
+        fd.append("clientUploadId", item.id);
+        if (combinedTags.length > 0) fd.append("tags", combinedTags.join(","));
+
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          abortRefs.current.set(item.id, () => {
+            cancelled = true;
+            xhr.abort();
+          });
+          xhr.open(
+            "POST",
+            `/api/crm/properties/${item.propertyId}/media/upload${bizQuery ? `?${bizQuery}` : ""}`,
+            true,
+          );
+          xhr.withCredentials = true;
+          if (csrfToken) xhr.setRequestHeader("X-CRM-CSRF", csrfToken);
+          if (user?.role === "platform_owner" && activeBusinessId) {
+            xhr.setRequestHeader("X-Business-Id", activeBusinessId);
+          }
+          xhr.setRequestHeader("X-Idempotency-Key", item.id);
+
+          xhr.upload.onprogress = (evt) => {
+            if (evt.lengthComputable) {
+              const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+              updateQueueItem(item.id, { progress: pct });
+            }
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve();
+            } else {
+              reject(new Error(parseHttpError(xhr.status, xhr.responseText || "")));
+            }
+          };
+          xhr.onerror = () => reject(new Error("Network connection interrupted during upload."));
+          xhr.onabort = () => reject(new Error("Upload cancelled"));
+          xhr.send(fd);
+        });
+
+        updateQueueItem(item.id, {
+          status: "done",
+          progress: 100,
+          detail:
+            item.originalSize !== fileToUpload.size
+              ? `${formatBytes(item.originalSize)} → ${formatBytes(fileToUpload.size)} WebP`
+              : `Uploaded (${formatBytes(fileToUpload.size)})`,
+        });
+        return true;
+      } catch (err) {
+        if (cancelled || (err instanceof Error && err.message === "Upload cancelled")) {
+          updateQueueItem(item.id, { status: "cancelled", detail: "Cancelled by user" });
+        } else {
+          updateQueueItem(item.id, {
+            status: "error",
+            detail: err instanceof Error ? err.message : "Upload failed",
+          });
+        }
+        return false;
+      } finally {
+        abortRefs.current.delete(item.id);
+      }
+    },
+    [activeBusinessId, apiFetch, bizQuery, csrfToken, updateQueueItem, user?.role],
+  );
+
   const handleFilesUpload = async (files: FileList | File[]) => {
     if (!activeProp) return;
     const list = Array.from(files);
     if (list.length === 0) return;
 
-    setUploading(true);
     setFeedback(null);
-    let successCount = 0;
-    try {
-      for (let i = 0; i < list.length; i++) {
-        let file = list[i];
-        setUploadProgress(`Preparing ${i + 1}/${list.length}: ${file.name}...`);
-        if (file.type.startsWith("image/") || /\.(webp|jpe?g|png)$/i.test(file.name)) {
-          file = await compressImageToWebP(file);
-        }
-        setUploadProgress(`Uploading ${i + 1}/${list.length}: ${file.name} (${formatBytes(file.size)})...`);
+    const items: UploadQueueItem[] = list.map((file) => ({
+      id: `upl_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+      propertyId: activeProp.id,
+      originalFile: file,
+      originalSize: file.size,
+      optimizedSize: null,
+      status: "pending",
+      progress: 0,
+      detail: `Queued (${formatBytes(file.size)})`,
+      tags: [...batchTags],
+    }));
+    setUploadQueue((prev) => [...items, ...prev].slice(0, 30));
 
-        const suggested = suggestMediaTags(file.name, "", undefined);
-        const combinedTags = Array.from(new Set([...batchTags, ...suggested]));
-        const fd = new FormData();
-        fd.append("file", file);
-        if (combinedTags.length > 0) fd.append("tags", combinedTags.join(","));
+    // Bounded concurrency = 2
+    let idx = 0;
+    let okCount = 0;
+    const worker = async () => {
+      while (idx < items.length) {
+        const current = items[idx++];
+        const ok = await uploadSingleQueueItem(current);
+        if (ok) okCount++;
+      }
+    };
+    await Promise.all([worker(), worker()]);
 
-        const res = await apiFetch(
-          `/api/crm/properties/${activeProp.id}/media/upload${bizQuery ? `?${bizQuery}` : ""}`,
-          {
-            method: "POST",
-            body: fd,
-          },
-        );
-        if (!res.ok) {
-          const rawText = await res.text().catch(() => "");
-          let serverError = "";
-          try {
-            const parsed = JSON.parse(rawText) as { error?: string };
-            if (parsed?.error) serverError = parsed.error;
-          } catch {
-            // Non-JSON response
-          }
-          const detail =
-            serverError ||
-            (res.status === 413
-              ? "File is too large for the upload request."
-              : res.status === 401
-                ? "Your CRM session expired. Please sign in again."
-                : res.status === 403
-                  ? "Permission or security check failed. Refresh the page and try again."
-                  : `Server returned HTTP ${res.status}${rawText ? `: ${rawText.slice(0, 120)}` : ""}`);
-          setFeedback({ type: "error", text: `Could not upload ${file.name}: ${detail}` });
-          break;
-        }
-        successCount++;
-      }
-      if (successCount > 0) {
-        setFeedback({ type: "success", text: `Uploaded ${successCount} media file(s).` });
-        await loadProperties();
-      }
-    } catch (err) {
-      setFeedback({
-        type: "error",
-        text: `Network error during upload: ${err instanceof Error ? err.message : "Please check your connection and try again."}`,
-      });
-    } finally {
-      setUploading(false);
-      setUploadProgress(null);
+    if (okCount > 0) {
+      setFeedback({ type: "success", text: `Uploaded ${okCount} of ${items.length} media file(s).` });
+      await loadProperties();
+    }
+  };
+
+  const handleRetryQueueItem = async (item: UploadQueueItem) => {
+    setFeedback(null);
+    const ok = await uploadSingleQueueItem(item);
+    if (ok) {
+      setFeedback({ type: "success", text: `Uploaded ${item.originalFile.name}.` });
+      await loadProperties();
+    }
+  };
+
+  const handleCancelQueueItem = (id: string) => {
+    const aborter = abortRefs.current.get(id);
+    if (aborter) {
+      aborter();
+    } else {
+      updateQueueItem(id, { status: "cancelled", detail: "Cancelled" });
     }
   };
 
@@ -649,17 +958,94 @@ export function CrmProperties() {
                 accept="image/webp,image/jpeg,image/png,image/gif,video/mp4,video/webm,application/pdf"
                 className="hidden"
                 onChange={(e) => {
-                  if (e.target.files?.length) void handleFilesUpload(e.target.files);
+                  if (e.target.files?.length) {
+                    void handleFilesUpload(e.target.files);
+                    e.target.value = "";
+                  }
                 }}
               />
               <CloudArrowUp size={28} className="mx-auto text-indigo-400 mb-2" />
               <div className="text-xs font-semibold text-white">
-                {uploading ? uploadProgress || "Uploading..." : "Drag & drop files here, or click to browse"}
+                {uploadQueue.some((q) => q.status === "optimizing" || q.status === "uploading")
+                  ? "Optimizing & uploading files..."
+                  : "Drag & drop files here, or click to browse"}
               </div>
-              <div className="text-[11px] text-slate-500 mt-1">
-                WebP/JPG/PNG/GIF (auto-WebP ≤1600px) • MP4/WebM (≤15 MB) • PDF (≤10 MB)
+              <div className="text-[11px] text-slate-400 mt-1">
+                Photos up to 30 MB (auto-optimized to ≤800 KB WebP, max 2 MB) • Videos up to 100 MB • PDFs up to 30 MB
               </div>
+              {usage && (
+                <div className="text-[11px] text-emerald-400 mt-1">
+                  Remaining business storage: {formatBytes(usage.remainingBytes)} of {formatBytes(usage.maxBytes)}
+                </div>
+              )}
             </label>
+
+            {/* Per-File Upload Queue */}
+            {uploadQueue.length > 0 && (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span className="font-semibold uppercase tracking-wider">Upload Queue ({uploadQueue.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => setUploadQueue((prev) => prev.filter((q) => q.status === "optimizing" || q.status === "uploading" || q.status === "pending"))}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    Clear finished
+                  </button>
+                </div>
+                <div className="space-y-1.5 max-h-52 overflow-y-auto">
+                  {uploadQueue.map((q) => (
+                    <div key={q.id} className="rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-white truncate">{q.originalFile.name}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`text-[11px] ${
+                              q.status === "done"
+                                ? "text-emerald-400"
+                                : q.status === "error"
+                                  ? "text-rose-400"
+                                  : q.status === "cancelled"
+                                    ? "text-slate-400"
+                                    : "text-sky-400"
+                            }`}
+                          >
+                            {q.status === "uploading" ? `${q.progress}%` : q.status}
+                          </span>
+                          {(q.status === "pending" || q.status === "optimizing" || q.status === "uploading") && (
+                            <button
+                              type="button"
+                              onClick={() => handleCancelQueueItem(q.id)}
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                          {(q.status === "error" || q.status === "cancelled") && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRetryQueueItem(q)}
+                              className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-[10px] text-white"
+                            >
+                              Retry
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{q.detail}</div>
+                      {(q.status === "uploading" || q.status === "optimizing") && (
+                        <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full bg-indigo-500 transition-all"
+                            style={{ width: `${q.status === "optimizing" ? 15 : q.progress}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* External Approved Media URL Form */}
             <form onSubmit={handleAddExternalMedia} className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-2.5">
