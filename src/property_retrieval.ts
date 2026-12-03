@@ -862,6 +862,17 @@ export async function retrievePropertyResponse(params: {
       intent.normalizedQuery,
     );
 
+  // Business service questions & human handover/contact requests always route to the consultative engine
+  if (isServiceQuestion || isContactOrHandoverIntent) {
+    return {
+      handled: false,
+      replyText: "",
+      attachments: [],
+      updatedMemory: memory,
+      matchedPropertyIds: [],
+    };
+  }
+
   const isPropertyOrMediaRequest =
     intent.wantsImages ||
     intent.wantsVideo ||
