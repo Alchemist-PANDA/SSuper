@@ -11,6 +11,9 @@ import { InMemoryR2Bucket, serveR2MediaWithRange, validateExternalMediaUrl, vali
 import { ResourceGovernor } from "../src/resource_governor.ts";
 import { PropertyMediaService, retrievePropertyResponse, suggestMediaTags } from "../src/property_retrieval.ts";
 import { createSessionCookie, signSessionId } from "../src/security.ts";
+import { generateConsultativeSalesResponse } from "../src/consultative_engine.ts";
+import { BUSINESS_TEMPLATES } from "../src/config/templates.ts";
+import { toSalesBusinessConfig } from "../src/types/tenant.ts";
 
 const SECRET = "test-session-secret-minimum-32-chars-long";
 
@@ -371,4 +374,110 @@ test("9-10. Concurrent storage reservations & HTTP Range 206 video streaming", a
   assert.equal(rangeRes.headers.get("Accept-Ranges"), "bytes");
   const chunk = new Uint8Array(await rangeRes.arrayBuffer());
   assert.equal(chunk.byteLength, 32);
+});
+
+test("13. Regression: unavailable/nonexistent villa never leaks other villa media & contextual 'its' keeps active property", async () => {
+  const { db, registry } = setupEnv();
+  const biz = await registry.createBusiness({
+    name: "Regression Realty",
+    publicUrl: "reg-realty",
+    category: "real_estate",
+    templateId: "real_estate",
+  });
+  const svc = new PropertyMediaService(db);
+
+  const pAmbani = await svc.createProperty(biz.business.id, {
+    name: "Mukesh Ambani Luxury Residence",
+    aliases: ["Ambani house"],
+    keywords: ["Mumbai"],
+    propertyType: "mansion",
+  });
+  const pPalm = await svc.createProperty(biz.business.id, {
+    name: "Palm Lagoon Villa",
+    keywords: ["swimming pool", "Dubai"],
+    propertyType: "villa",
+  });
+  const pSold = await svc.createProperty(biz.business.id, {
+    name: "Sold Creek Villa",
+    propertyType: "villa",
+    availabilityStatus: "sold",
+  });
+
+  const mAmbPool = await svc.addMediaRecord({
+    businessId: biz.business.id,
+    propertyId: pAmbani.id,
+    mediaType: "image",
+    storageKind: "external",
+    externalUrl: "https://cdn.example.com/ambani-pool.webp",
+    filename: "pool.webp",
+    tags: ["swimming_pool"],
+    mimeType: "image/webp",
+    fileSize: 0,
+  });
+  await svc.addMediaRecord({
+    businessId: biz.business.id,
+    propertyId: pPalm.id,
+    mediaType: "video",
+    storageKind: "external",
+    externalUrl: "https://cdn.example.com/palm-tour.mp4",
+    filename: "palm.mp4",
+    tags: ["property_tour"],
+    mimeType: "video/mp4",
+    fileSize: 0,
+  });
+
+  // 1. Nonexistent & sold villa must NOT attach Palm Lagoon Villa's video
+  const rMissing = await retrievePropertyResponse({
+    db,
+    businessId: biz.business.id,
+    message: "Show video of nonexistent Atlantis Villa",
+  });
+  assert.equal(rMissing.attachments.length, 0);
+
+  const rSold = await retrievePropertyResponse({
+    db,
+    businessId: biz.business.id,
+    message: "Send Sold Creek Villa video",
+  });
+  assert.equal(rSold.attachments.length, 0);
+  assert.ok(rSold.replyText.includes(pSold.name));
+
+  // 2. Contextual "its swimming pool" stays on Mukesh Ambani Luxury Residence
+  const rCtx = await retrievePropertyResponse({
+    db,
+    businessId: biz.business.id,
+    message: "Send pictures of its swimming pool",
+    memory: { currentPropertyId: pAmbani.id, recentPropertyIds: [pPalm.id, pAmbani.id], displayedMediaIds: [] },
+  });
+  assert.equal(rCtx.matchedPropertyIds[0], pAmbani.id);
+  const gal = rCtx.attachments.find((a) => a.type === "image_gallery");
+  assert.ok(gal?.items?.some((i) => i.mediaId === mAmbPool.id));
+
+  // 3. Real estate fallback template never outputs SaaS /mo pricing
+  const salesCfg = toSalesBusinessConfig({
+    ...BUSINESS_TEMPLATES.real_estate.config,
+    businessId: biz.business.id,
+    version: 1,
+    identity: { ...BUSINESS_TEMPLATES.real_estate.config.identity, name: "Regression Realty" },
+  });
+  const fb = generateConsultativeSalesResponse("It feels too expensive", {
+    leadId: "l1",
+    visitorId: "v1",
+    sessionId: "s1",
+    campaignSource: "direct",
+    stage: "DISCOVER",
+    leadScore: 20,
+    qualificationStatus: "in_progress",
+    qualification: {},
+    contact: { consent: false },
+    objectionsHandled: [],
+    bookingIntent: false,
+    humanHandoverRequested: false,
+    converted: false,
+    nextAction: "",
+    createdAt: new Date().toISOString(),
+    lastActivity: new Date().toISOString(),
+  }, salesCfg);
+  assert.ok(!fb.text.includes("/mo"), `Real estate fallback must not contain /mo SaaS pricing: ${fb.text}`);
+  assert.ok(!fb.text.includes("Apex Realty"), "Must not leak inherited demo branding");
 });

@@ -42,7 +42,7 @@ export class CloudflareAIAdapter implements AIProviderAdapter {
   ) {}
   async generate(request: AIRequest): Promise<AIResult> {
     const provider = createWorkersAI({ binding: this.binding });
-    const timeout = AbortSignal.timeout(30000);
+    const timeout = AbortSignal.timeout(12000);
     const signal = request.abortSignal ? AbortSignal.any([request.abortSignal, timeout]) : timeout;
     const result = await generateText({
       model: provider(this.model, {
@@ -52,7 +52,7 @@ export class CloudflareAIAdapter implements AIProviderAdapter {
       }),
       system: request.system,
       messages: request.messages,
-      maxOutputTokens: 350,
+      maxOutputTokens: 220,
       abortSignal: signal,
     });
     if (!result.text.trim()) throw new Error("ai_empty_response");

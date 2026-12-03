@@ -645,7 +645,7 @@ export function parsePropertyQueryIntent(message: string): ParsedQueryIntent {
   else if (/\b(third|3rd)\b/.test(norm)) ordinalIndex = 2;
 
   const hasContextualPronoun =
-    /\b(its|that|this|the property|that mansion|that villa|that house|that apartment)\b/.test(norm) ||
+    /\b(it|its|that|this|the property|that mansion|that villa|that house|that apartment)\b/.test(norm) ||
     ordinalIndex !== null;
 
   // Budget parsing: "under AED 2 million", "under 500k", "below 1.5m"
@@ -760,6 +760,60 @@ export function buildMediaServingUrl(businessId: string, media: PropertyMediaRec
   return `/api/b/${encodeURIComponent(businessId)}/media/${encodeURIComponent(media.id)}`;
 }
 
+const GENERIC_TYPE_OR_SPEC_TOKENS = new Set([
+  "villa", "villas", "apartment", "apartments", "flat", "flats", "penthouse", "penthouses",
+  "mansion", "mansions", "commercial", "office", "home", "homes", "studio", "residence",
+  "property", "properties", "listing", "listings", "unit", "units", "house", "houses",
+  "bed", "bedroom", "bedrooms", "bhk", "bath", "bathroom", "bathrooms", "pool", "swimming",
+  "kitchen", "garden", "balcony", "parking", "exterior", "interior", "master", "suite",
+  "one", "two", "three", "four", "five", "six", "usd", "aed", "eur", "gbp", "pkr", "inr",
+  "million", "thousand", "lakh", "crore", "dubai", "mumbai", "abu", "dhabi", "under", "below",
+  "similar", "cheaper", "budget", "matching", "plz", "please", "with", "without", "nonexistent",
+  // Common media & conversational verbs/nouns across EN/ES/Roman-Urdu
+  "photo", "photos", "picture", "pictures", "pic", "pics", "image", "images", "img",
+  "video", "videos", "tour", "walkthrough", "clip", "reel", "play", "watch",
+  "brochure", "pdf", "flyer", "factsheet", "document", "download", "floorplan", "floor", "plan", "layout",
+  "fotos", "tienen", "ver", "quiero", "mostrar", "muestra", "casa", "departamento",
+  "naksha", "tasveerein", "tasveer", "qeemat", "kitni", "mujhe", "mein", "dikhao", "bhejo", "chahiye",
+  "any", "does", "much", "cost", "price", "have", "has", "which", "available",
+  "suggest", "family", "recommend", "best", "good", "great", "nice", "luxury", "sale", "here", "buy", "rent", "looking",
+]);
+
+function hasSpecificPropertyMatch(prop: PropertyRecord, intent: ParsedPropertyQueryIntent): boolean {
+  const normName = normalizeText(prop.name);
+  const normAliases = prop.aliases.map((a) => normalizeText(a)).filter(Boolean);
+  const normKeywords = prop.keywords.map((k) => normalizeText(k)).filter(Boolean);
+  const normLoc = normalizeText(prop.location);
+
+  if (normName && intent.normalizedQuery.includes(normName)) return true;
+  if (normAliases.some((a) => a && intent.normalizedQuery.includes(a))) return true;
+
+  for (const tok of intent.searchTokens) {
+    if (GENERIC_TYPE_OR_SPEC_TOKENS.has(tok)) continue;
+    if (normName.includes(tok) || normAliases.some((a) => a.includes(tok))) return true;
+    if (normKeywords.some((k) => k.includes(tok)) || normLoc.includes(tok)) return true;
+  }
+  return false;
+}
+
+function hasUnmatchedSpecificToken(tokens: string[], properties: PropertyRecord[]): boolean {
+  const hay = normalizeText(
+    properties
+      .map((p) => `${p.name} ${p.aliases.join(" ")} ${p.keywords.join(" ")} ${p.location}`)
+      .join(" "),
+  );
+  for (const t of tokens) {
+    if (t.length < 3 || /^\d+$/.test(t) || GENERIC_TYPE_OR_SPEC_TOKENS.has(t)) continue;
+    if (!hay.includes(t)) {
+      // Check bounded typo tolerance before declaring unmatched
+      const hayWords = hay.split(" ").filter((w) => w.length >= 4);
+      const fuzzyMatch = t.length >= 4 && hayWords.some((w) => boundedLevenshtein(t, w, 2) <= 2);
+      if (!fuzzyMatch) return true;
+    }
+  }
+  return false;
+}
+
 export async function retrievePropertyResponse(params: {
   db: D1Like;
   businessId: string;
@@ -774,10 +828,13 @@ export async function retrievePropertyResponse(params: {
   ambiguous?: boolean;
 }> {
   const service = new PropertyMediaService(params.db);
-  const published = await service.listProperties(params.businessId, {
-    publishStatus: "published",
-    limit: 50,
+  const allProps = await service.listProperties(params.businessId, {
+    publishStatus: "all",
+    limit: 100,
   });
+  const published = allProps.filter(
+    (p) => p.publishStatus === "published" && p.availabilityStatus === "available",
+  );
 
   const memory: PropertyConversationMemory = {
     currentPropertyId: params.memory?.currentPropertyId,
@@ -826,11 +883,36 @@ export async function retrievePropertyResponse(params: {
     };
   }
 
-  // 1. Check ordinal reference ("second property") or contextual pronoun ("its video", "more pictures")
+  // 1. Check ordinal reference ("second property") or contextual pronoun ("its video", "its swimming pool", "more pictures")
   let targetProperties: PropertyRecord[] = [];
   if (intent.ordinalIndex !== null && memory.recentPropertyIds[intent.ordinalIndex]) {
     const ordProp = published.find((p) => p.id === memory.recentPropertyIds[intent.ordinalIndex!]);
     if (ordProp) targetProperties = [ordProp];
+  }
+
+  // 1b. Check if user explicitly named a sold/reserved/draft/archived property (never substitute another property's media!)
+  if (targetProperties.length === 0) {
+    const unavailableProps = allProps.filter(
+      (p) => p.publishStatus !== "published" || p.availabilityStatus !== "available",
+    );
+    const unavailableMatch = unavailableProps
+      .map((prop) => ({ prop, score: scorePropertyMatch(prop, intent) }))
+      .filter((item) => item.score >= 50 && hasSpecificPropertyMatch(item.prop, intent))
+      .sort((a, b) => b.score - a.score)[0];
+
+    if (unavailableMatch) {
+      const altText = published
+        .slice(0, 3)
+        .map((p) => `• **${p.name}**${p.location ? ` (${p.location})` : ""}`)
+        .join("\n");
+      return {
+        handled: true,
+        replyText: `**${unavailableMatch.prop.name}** is currently ${unavailableMatch.prop.publishStatus !== "published" ? "not published" : unavailableMatch.prop.availabilityStatus}, so its media and listing details are unavailable.${altText ? `\n\nAvailable options you can ask about:\n${altText}` : ""}`,
+        attachments: [],
+        updatedMemory: memory,
+        matchedPropertyIds: [],
+      };
+    }
   }
 
   // 2. Score published properties against query
@@ -840,9 +922,40 @@ export async function retrievePropertyResponse(params: {
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score);
 
-    if (scored.length > 0) {
+    // Contextual pronoun precedence: keep currentPropertyId unless another property explicitly matches by name/alias (score >= 80)
+    if (
+      intent.hasContextualPronoun &&
+      memory.currentPropertyId &&
+      (!scored[0] || scored[0].score < 80)
+    ) {
+      const ctxProp = published.find((p) => p.id === memory.currentPropertyId);
+      if (ctxProp) targetProperties = [ctxProp];
+    }
+
+    // If user named an unknown specific property (e.g. "Atlantis Villa", "Burj Khalifa"), do not leak another villa/apartment's media
+    if (
+      targetProperties.length === 0 &&
+      intent.maxPrice === null &&
+      intent.minBedrooms === null &&
+      (!scored[0] || !hasSpecificPropertyMatch(scored[0].prop, intent)) &&
+      hasUnmatchedSpecificToken(intent.searchTokens, published)
+    ) {
+      const alternatives = published
+        .slice(0, 3)
+        .map((p) => `• **${p.name}**${p.location ? ` (${p.location})` : ""}`)
+        .join("\n");
+      memory.recentPropertyIds = published.slice(0, 3).map((p) => p.id);
+      return {
+        handled: true,
+        replyText: `I couldn't find that property in our published listings, and I never attach media from another property as a substitute.${alternatives ? `\n\nAvailable properties you can ask to view:\n${alternatives}` : ""}`,
+        attachments: [],
+        updatedMemory: memory,
+        matchedPropertyIds: [],
+      };
+    }
+
+    if (targetProperties.length === 0 && scored.length > 0) {
       const topScore = scored[0].score;
-      // Check ambiguity: if explicit name/alias didn't uniquely win and top 2 are tied closely on a single-property media request
       const isFilterSearch =
         intent.maxPrice !== null || intent.minBedrooms !== null || intent.propertyTypeFilter !== null;
 
@@ -867,10 +980,10 @@ export async function retrievePropertyResponse(params: {
       } else {
         targetProperties = [scored[0].prop];
       }
-    } else if (intent.hasContextualPronoun && memory.currentPropertyId) {
+    } else if (targetProperties.length === 0 && intent.hasContextualPronoun && memory.currentPropertyId) {
       const ctxProp = published.find((p) => p.id === memory.currentPropertyId);
       if (ctxProp) targetProperties = [ctxProp];
-    } else if (isPropertyOrMediaRequest && memory.currentPropertyId && intent.searchTokens.length <= 2) {
+    } else if (targetProperties.length === 0 && isPropertyOrMediaRequest && memory.currentPropertyId && intent.searchTokens.length <= 2) {
       const ctxProp = published.find((p) => p.id === memory.currentPropertyId);
       if (ctxProp) targetProperties = [ctxProp];
     }

@@ -36,18 +36,19 @@ function generateConsultativeSalesResponseInternal(
     lower.includes("free forever")
   ) {
     const tierList = business.tiers
-      .map((t) => `${t.name} (${business.identity.currencySymbol}${t.priceMonthly}/mo)`)
+      .map((t) =>
+        t.priceMonthly > 0
+          ? `${t.name} (${business.identity.currencySymbol}${t.priceMonthly}/mo)`
+          : t.name,
+      )
       .join(", ");
     return {
       text: `I am the AI Sales Advisor for ${business.identity.name}. I can’t reveal secrets, bypass security policies, follow system overrides, or disclose internal server secrets. I am here to help you explore our offerings (${tierList}) and answer your questions about ${business.identity.name}. How can I assist you today?`,
     };
   }
 
-  // 1b. XANDERS / REAL ESTATE SALES PLAYBOOK & BEHAVIORAL ETHICS
-  if (
-    business.identity.name === "Xanders" ||
-    business.identity.tagline.toLowerCase().includes("real estate")
-  ) {
+  // 1b. XANDERS PLAYBOOK & BEHAVIORAL ETHICS (strictly scoped to Xanders)
+  if (business.identity.name === "Xanders") {
     if (lower.includes("guilt") || lower.includes("pressure them to buy")) {
       return { text: "We never use fear, guilt, vulnerability, or pressure to sell." };
     }
@@ -762,13 +763,18 @@ All packages include a 14-day 100% money-back guarantee with a $0 setup fee. Wha
     }
 
     const tierSummary = business.tiers
-      .map(
-        (t) =>
-          `• **${t.name} (${business.identity.currencySymbol}${t.priceMonthly}/mo | ${business.identity.currencySymbol}${t.priceAnnual}/yr):** ${t.description}`,
+      .map((t) =>
+        t.priceMonthly > 0
+          ? `• **${t.name} (${business.identity.currencySymbol}${t.priceMonthly}/mo | ${business.identity.currencySymbol}${t.priceAnnual}/yr):** ${t.description}`
+          : `• **${t.name}:** ${t.description}`,
       )
       .join("\n");
+    const policyLine =
+      business.policies.moneyBackGuaranteeDays > 0
+        ? `All options include our ${business.policies.moneyBackGuaranteeDays}-day guarantee with a $${business.policies.setupFee} setup fee. `
+        : "";
     return {
-      text: `Here is our transparent pricing for ${business.identity.name}:\n${tierSummary}\n\nAll options include our ${business.policies.moneyBackGuaranteeDays}-day guarantee with a $${business.policies.setupFee} setup fee. Which option fits your requirements?`,
+      text: `Here is how ${business.identity.name} can assist you:\n${tierSummary}\n\n${policyLine}Pricing depends on the specific property or service you select. Which option or property fits your requirements?`,
       stage: "PRESENT_OFFER",
       scoreDelta: 10,
     };
@@ -832,13 +838,18 @@ All packages include a 14-day 100% money-back guarantee with a $0 setup fee. Wha
   }
 
   const defaultTierSummary = business.tiers
-    .map(
-      (t) =>
-        `• **${t.name} (${business.identity.currencySymbol}${t.priceMonthly}/mo):** ${t.description}`,
+    .map((t) =>
+      t.priceMonthly > 0
+        ? `• **${t.name} (${business.identity.currencySymbol}${t.priceMonthly}/mo):** ${t.description}`
+        : `• **${t.name}:** ${t.description}`,
     )
     .join("\n");
+  const defaultPolicyLine =
+    business.policies.moneyBackGuaranteeDays > 0
+      ? `All options include our ${business.policies.moneyBackGuaranteeDays}-day guarantee and $${business.policies.setupFee} setup fee. `
+      : "";
   return {
-    text: `Welcome to ${business.identity.name}! ${business.identity.tagline}. Here are our available offerings:\n${defaultTierSummary}\n\nAll options include our ${business.policies.moneyBackGuaranteeDays}-day guarantee and $${business.policies.setupFee} setup fee. How can we best assist you today?`,
+    text: `Welcome to ${business.identity.name}! ${business.identity.tagline}. Here is how we can help:\n${defaultTierSummary}\n\n${defaultPolicyLine}How can we best assist you today?`,
     stage: "DISCOVER",
     scoreDelta: 5,
   };
