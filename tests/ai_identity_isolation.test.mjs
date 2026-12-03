@@ -159,7 +159,7 @@ test("4. Provider-independent AI architecture passes tenant-specific system prom
         ai: {
           provider: "openai-compatible",
           model: "test-model",
-          baseUrl: "https://mock-llm.local/v1",
+          baseUrl: "https://mock-llm.example.com/v1",
         },
       },
     );

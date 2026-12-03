@@ -11,7 +11,15 @@ import {
 import { CentralCRM, type CRMEvent } from "./central_crm";
 import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
 import { convertToModelMessages } from "ai";
-import { createAIProvider } from "./ai_provider";
+import {
+  createAIProvider,
+  GlobalAISettingsService,
+  AI_PROVIDER_PRESETS,
+  discoverModelsFromEndpoint,
+  testOpenAICompatibleConnection,
+  validateProviderBaseUrl,
+  type AIProviderPresetId,
+} from "./ai_provider";
 import { detectBuyingIntent } from "./config/salesRulebook";
 import { generateConsultativeSalesResponse } from "./consultative_engine";
 import { SalesAutomationService } from "./automation";
@@ -1896,6 +1904,128 @@ export default {
         return Response.json(report, { headers: corsHeaders });
       }
 
+      if (url.pathname === "/api/admin/ai-settings" && request.method === "GET") {
+        const aiSvc = new GlobalAISettingsService(env.DB);
+        const settings = await aiSvc.getPublicSettings();
+        return Response.json({ settings, presets: AI_PROVIDER_PRESETS }, { headers: corsHeaders });
+      }
+
+      if (url.pathname === "/api/admin/ai-settings/discover-models" && request.method === "POST") {
+        try {
+          const body = (await request.json()) as {
+            provider?: AIProviderPresetId;
+            baseUrl?: string;
+            apiKey?: string;
+          };
+          const preset = AI_PROVIDER_PRESETS.find((p) => p.id === body.provider);
+          const rawUrl = body.provider === "custom" ? body.baseUrl || "" : preset?.baseUrl || body.baseUrl || "";
+          const safeUrl = validateProviderBaseUrl(rawUrl);
+          const aiSvc = new GlobalAISettingsService(env.DB);
+          const encSecret = env.SESSION_SECRET || env.ADMIN_API_TOKEN || "";
+          let apiKey = (body.apiKey || "").trim();
+          if (!apiKey) {
+            const current = await aiSvc.getPublicSettings();
+            if (current.provider === body.provider && current.hasApiKey) {
+              apiKey = (await aiSvc.getDecryptedApiKey(encSecret)) || "";
+            }
+          }
+          if (!apiKey) {
+            return Response.json({ supported: false, models: [], error: "API key is required for model discovery" }, { status: 400, headers: corsHeaders });
+          }
+          const result = await discoverModelsFromEndpoint({ baseUrl: safeUrl, apiKey });
+          return Response.json(result, { headers: corsHeaders });
+        } catch (err) {
+          return Response.json(
+            { supported: false, models: [], error: err instanceof Error ? err.message : "Invalid endpoint" },
+            { status: 400, headers: corsHeaders },
+          );
+        }
+      }
+
+      if (url.pathname === "/api/admin/ai-settings/test" && request.method === "POST") {
+        try {
+          const body = (await request.json()) as {
+            provider?: AIProviderPresetId;
+            baseUrl?: string;
+            apiKey?: string;
+            model?: string;
+            timeoutMs?: number;
+          };
+          if (body.provider === "cloudflare") {
+            return Response.json({ ok: Boolean(env.AI), latencyMs: 1 }, { headers: corsHeaders });
+          }
+          const preset = AI_PROVIDER_PRESETS.find((p) => p.id === body.provider);
+          const rawUrl = body.provider === "custom" ? body.baseUrl || "" : preset?.baseUrl || body.baseUrl || "";
+          const safeUrl = validateProviderBaseUrl(rawUrl);
+          const aiSvc = new GlobalAISettingsService(env.DB);
+          const encSecret = env.SESSION_SECRET || env.ADMIN_API_TOKEN || "";
+          let apiKey = (body.apiKey || "").trim();
+          if (!apiKey) {
+            const current = await aiSvc.getPublicSettings();
+            if (current.provider === body.provider && current.hasApiKey) {
+              apiKey = (await aiSvc.getDecryptedApiKey(encSecret)) || "";
+            }
+          }
+          if (!apiKey) {
+            return Response.json({ ok: false, latencyMs: 0, error: "API key is required" }, { status: 400, headers: corsHeaders });
+          }
+          const result = await testOpenAICompatibleConnection({
+            baseUrl: safeUrl,
+            apiKey,
+            model: body.model,
+            timeoutMs: body.timeoutMs,
+          });
+          return Response.json(result, { headers: corsHeaders });
+        } catch (err) {
+          return Response.json(
+            { ok: false, latencyMs: 0, error: err instanceof Error ? err.message : "Test failed" },
+            { status: 400, headers: corsHeaders },
+          );
+        }
+      }
+
+      if (url.pathname === "/api/admin/ai-settings" && request.method === "PUT") {
+        try {
+          const body = (await request.json()) as {
+            provider: AIProviderPresetId;
+            baseUrl?: string;
+            apiKey?: string;
+            model: string;
+            maxOutputTokens?: number;
+            timeoutMs?: number;
+          };
+          const actor = request.headers.get("Cf-Access-Authenticated-User-Email") || "admin";
+          const aiSvc = new GlobalAISettingsService(env.DB);
+          const encSecret = env.SESSION_SECRET || env.ADMIN_API_TOKEN || "";
+          const settings = await aiSvc.saveAndActivate(body, encSecret, actor);
+          await registry.recordAuditLog({
+            businessId: null,
+            actor,
+            action: "global_ai_settings_updated",
+            target: `${settings.provider}:${settings.model}`,
+          }).catch(() => {});
+          return Response.json({ settings }, { headers: corsHeaders });
+        } catch (err) {
+          return Response.json(
+            { error: err instanceof Error ? err.message : "Failed to save AI settings" },
+            { status: 400, headers: corsHeaders },
+          );
+        }
+      }
+
+      if (url.pathname === "/api/admin/ai-settings/restore-default" && request.method === "POST") {
+        const actor = request.headers.get("Cf-Access-Authenticated-User-Email") || "admin";
+        const aiSvc = new GlobalAISettingsService(env.DB);
+        const settings = await aiSvc.restoreDefault(actor);
+        await registry.recordAuditLog({
+          businessId: null,
+          actor,
+          action: "global_ai_settings_restored_default",
+          target: "cloudflare:@cf/zai-org/glm-4.7-flash",
+        }).catch(() => {});
+        return Response.json({ settings }, { headers: corsHeaders });
+      }
+
       if (url.pathname === "/api/admin/ai-usage" && request.method === "GET") {
         const businesses = await registry.listBusinesses();
         const governor = new ResourceGovernor(env.DB);
@@ -1913,7 +2043,11 @@ export default {
             errors: 0,
           };
         });
-        return Response.json({ usage, model: env.AI_MODEL || "@cf/zai-org/glm-4.7-flash" }, { headers: corsHeaders });
+        const activeSettings = await new GlobalAISettingsService(env.DB).getPublicSettings();
+        return Response.json(
+          { usage, model: activeSettings.model || env.AI_MODEL || "@cf/zai-org/glm-4.7-flash" },
+          { headers: corsHeaders },
+        );
       }
 
       // GET /api/admin/audit-logs

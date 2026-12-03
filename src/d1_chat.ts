@@ -19,7 +19,7 @@ import { validateSessionAccess } from "./security";
 import { extractVerifiedContactInfo } from "./contact";
 import { detectBuyingIntent } from "./config/salesRulebook";
 import { generateConsultativeSalesResponse } from "./consultative_engine";
-import { createAIProvider, type AIProviderAdapter } from "./ai_provider";
+import { GlobalAISettingsService, type AIProviderAdapter } from "./ai_provider";
 import { CrmDataService } from "./crm/data";
 import { SalesAutomationService } from "./automation";
 import { ResourceGovernor, estimateNeuronsFromTokens } from "./resource_governor";
@@ -179,6 +179,7 @@ export async function handleD1ChatRequest(params: {
   env: {
     AI: Ai;
     SESSION_SECRET?: string;
+    ADMIN_API_TOKEN?: string;
     ACTIVEPIECES_WEBHOOK_URL?: string;
     WEBHOOK_SIGNING_SECRET?: string;
     AI_MODEL?: string;
@@ -419,20 +420,7 @@ export async function handleD1ChatRequest(params: {
       };
       const aiProvider =
         aiProviderOverride ||
-        createAIProvider(
-          { AI: env.AI, AI_PROVIDER: resolved.config.ai.provider, AI_MODEL: resolved.config.ai.model } as unknown as Parameters<typeof createAIProvider>[0],
-          {
-            business: salesBusiness,
-            crm: resolved.config.crm,
-            limits: {
-              sessionsPerMinute: resolved.config.limits.sessionsPerMinute,
-              messagesPerDay: resolved.config.limits.messagesPerDay,
-              aiCallsPerDay: resolved.config.ai.callsPerDay,
-              syncBatchesPerMinute: resolved.config.limits.syncBatchesPerMinute,
-            },
-            ai: resolved.config.ai,
-          },
-        );
+        (await new GlobalAISettingsService(db).resolveProvider(env, resolved.config.ai.model));
       const aiRes = await aiProvider.generate({
         system: `Sales advisor for ${compactBusiness.name} (${compactBusiness.tagline}).
 DATA: ${JSON.stringify(compactBusiness)}

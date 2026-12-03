@@ -283,6 +283,77 @@ export const adminApi = {
     return adminFetch("/api/admin/ai-usage");
   },
 
+  getGlobalAiSettings(): Promise<{
+    settings: {
+      provider: string;
+      baseUrl: string;
+      model: string;
+      maxOutputTokens: number;
+      timeoutMs: number;
+      hasApiKey: boolean;
+      keyLast4: string;
+      isActive: boolean;
+      updatedAt: string;
+      updatedBy: string;
+    };
+    presets: {
+      id: string;
+      label: string;
+      baseUrl: string;
+      defaultModel: string;
+      supportsModelDiscovery: boolean;
+      requiresApiKey: boolean;
+      keyPrefixHint?: string;
+      notes?: string;
+    }[];
+  }> {
+    return adminFetch("/api/admin/ai-settings");
+  },
+
+  discoverAiModels(input: { provider: string; baseUrl?: string; apiKey?: string }): Promise<{
+    supported: boolean;
+    models: string[];
+    error?: string;
+  }> {
+    return adminFetch("/api/admin/ai-settings/discover-models", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  testGlobalAiConnection(input: {
+    provider: string;
+    baseUrl?: string;
+    apiKey?: string;
+    model?: string;
+    timeoutMs?: number;
+  }): Promise<{ ok: boolean; latencyMs: number; discoveredModels?: string[]; error?: string }> {
+    return adminFetch("/api/admin/ai-settings/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  saveGlobalAiSettings(input: {
+    provider: string;
+    baseUrl?: string;
+    apiKey?: string;
+    model: string;
+    maxOutputTokens?: number;
+    timeoutMs?: number;
+  }): Promise<{ settings: Record<string, unknown> }> {
+    return adminFetch("/api/admin/ai-settings", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  },
+
+  restoreDefaultAiSettings(): Promise<{ settings: Record<string, unknown> }> {
+    return adminFetch("/api/admin/ai-settings/restore-default", {
+      method: "POST",
+    });
+  },
+
   getAuditLogs(businessId?: string, limit = 50): Promise<AuditLogRecord[]> {
     const params = new URLSearchParams();
     if (businessId) params.set("businessId", businessId);
