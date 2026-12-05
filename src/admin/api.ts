@@ -49,8 +49,9 @@ async function adminFetch<T>(path: string, options: RequestInit = {}): Promise<T
   if (!res.ok) {
     let errorMsg = `Admin API error (${res.status})`;
     try {
-      const errJson = (await res.json()) as { error?: string } | null;
+      const errJson = (await res.json()) as { error?: string; message?: string } | null;
       if (errJson?.error) errorMsg = errJson.error;
+      else if (errJson?.message) errorMsg = errJson.message;
     } catch {
       // ignore
     }
@@ -443,6 +444,8 @@ export const adminApi = {
       healthStatus: string;
       cooldownUntil: string | null;
       lastValidatedAt: string | null;
+      lastErrorCode: string | null;
+      lastErrorMessage: string | null;
       observedRequestsToday: number;
       observedTokensToday: number;
       confirmedLimitRemaining: number | null;
@@ -523,7 +526,15 @@ export const adminApi = {
     });
   },
 
-  validateOpenRouterCredential(id: string): Promise<{ ok: boolean; status: number; message: string }> {
+  validateOpenRouterCredential(id: string): Promise<{
+    ok: boolean;
+    source: "internal" | "upstream";
+    status: number;
+    code: string;
+    message: string;
+    recommendedAction: string;
+    lastValidatedAt: string;
+  }> {
     return adminFetch(`/api/admin/openrouter/credentials/${encodeURIComponent(id)}/validate`, {
       method: "POST",
       body: "{}",

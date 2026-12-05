@@ -340,6 +340,16 @@ export function AiManagementTab({ businesses }: AiManagementTabProps) {
                       Scope: {c.quotaScope} ({c.accountScopeId}) · Today: {c.observedRequestsToday} req /{" "}
                       {c.observedTokensToday} tok
                     </div>
+                    {c.lastValidatedAt && (
+                      <div className="text-[10px] text-slate-500">
+                        Validated: {c.lastValidatedAt.slice(0, 19).replace("T", " ")} UTC
+                      </div>
+                    )}
+                    {c.lastErrorMessage && (
+                      <div className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-900/50 rounded px-2 py-1">
+                        [{c.lastErrorCode || "error"}] {c.lastErrorMessage}
+                      </div>
+                    )}
                     {c.cooldownUntil && (
                       <div className="text-[11px] text-amber-300">Cooldown until {c.cooldownUntil}</div>
                     )}
@@ -361,13 +371,22 @@ export function AiManagementTab({ businesses }: AiManagementTabProps) {
                         disabled={busy}
                         onClick={async () => {
                           setBusy(true);
-                          const r = await adminApi.validateOpenRouterCredential(c.id).catch((e) => ({
-                            ok: false,
-                            message: String(e),
-                          }));
-                          await loadAll();
-                          setStatusMsg({ type: r.ok ? "ok" : "err", text: r.message });
-                          setBusy(false);
+                          try {
+                            const r = await adminApi.validateOpenRouterCredential(c.id);
+                            await loadAll();
+                            setStatusMsg({
+                              type: r.ok ? "ok" : "err",
+                              text: `Slot #${c.slotIndex} (${c.label}) [${r.source} HTTP ${r.status}]: ${r.message}${r.recommendedAction ? ` — ${r.recommendedAction}` : ""}`,
+                            });
+                          } catch (e) {
+                            await loadAll();
+                            setStatusMsg({
+                              type: "err",
+                              text: `Slot #${c.slotIndex}: ${e instanceof Error ? e.message : String(e)}`,
+                            });
+                          } finally {
+                            setBusy(false);
+                          }
                         }}
                         className="px-2 py-1 rounded bg-indigo-900/70 hover:bg-indigo-800 text-[11px]"
                       >

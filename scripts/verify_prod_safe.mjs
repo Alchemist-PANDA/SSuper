@@ -10,10 +10,10 @@ async function main() {
   const htmlRes = await fetch(`${PROD_URL}/admin`);
   if (!htmlRes.ok) throw new Error(`/admin returned ${htmlRes.status}`);
   const html = await htmlRes.text();
-  if (!html.includes("index-xHAEPdKM.js")) {
-    throw new Error("Production HTML does not reference latest bundle index-xHAEPdKM.js!");
+  if (!html.includes("index-B3_N3VnE.js")) {
+    throw new Error("Production HTML does not reference latest bundle index-B3_N3VnE.js!");
   }
-  console.log("1. PASS: /admin serves latest frontend bundle (index-xHAEPdKM.js)");
+  console.log("1. PASS: /admin serves latest frontend bundle (index-B3_N3VnE.js)");
 
   const crmHtmlRes = await fetch(`${PROD_URL}/crm`);
   if (!crmHtmlRes.ok) throw new Error(`/crm returned ${crmHtmlRes.status}`);

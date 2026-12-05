@@ -630,22 +630,73 @@ export class OpenRouterRouterService {
   async validateCredential(
     id: string,
     encryptionSecret: string,
-  ): Promise<{ ok: boolean; status: number; message: string; credential: OpenRouterCredentialPublic | null }> {
+  ): Promise<{
+    ok: boolean;
+    source: "internal" | "upstream";
+    status: number;
+    code: string;
+    message: string;
+    recommendedAction: string;
+    lastValidatedAt: string;
+    credential: OpenRouterCredentialPublic | null;
+  }> {
     await this.ensureSchema();
+    const now = new Date().toISOString();
     const row = await this.db
       .prepare("SELECT * FROM openrouter_credentials WHERE id = ?")
       .bind(id)
       .first<Record<string, unknown>>();
-    if (!row) return { ok: false, status: 404, message: "Credential not found", credential: null };
-    const apiKey = await decryptApiKey(String(row.encrypted_api_key), encryptionSecret);
-    const now = new Date().toISOString();
+    if (!row) {
+      return {
+        ok: false,
+        source: "internal",
+        status: 404,
+        code: "not_found",
+        message: "Credential slot not found.",
+        recommendedAction: "Refresh the dashboard and select a valid slot.",
+        lastValidatedAt: now,
+        credential: null,
+      };
+    }
+
+    let apiKey = "";
+    try {
+      apiKey = await decryptApiKey(String(row.encrypted_api_key), encryptionSecret);
+    } catch {
+      await this.db
+        .prepare(
+          `UPDATE openrouter_credentials SET
+            health_status = 'auth_failure',
+            last_validated_at = ?,
+            last_error_code = 'decryption_failed',
+            last_error_message = 'Could not decrypt stored API key with current Worker secret.',
+            updated_at = ?
+          WHERE id = ?`,
+        )
+        .bind(now, now, id)
+        .run();
+      const updated = await this.db
+        .prepare("SELECT * FROM openrouter_credentials WHERE id = ?")
+        .bind(id)
+        .first<Record<string, unknown>>();
+      return {
+        ok: false,
+        source: "internal",
+        status: 500,
+        code: "decryption_failed",
+        message: "Could not decrypt stored API key with current Worker secret.",
+        recommendedAction: "Verify SESSION_SECRET has not changed, or re-enter the API key in this slot.",
+        lastValidatedAt: now,
+        credential: updated ? this.mapCredentialRow(updated) : null,
+      };
+    }
 
     let status = 0;
     try {
       // Official OpenRouter key metadata endpoint (zero inference cost)
       const res = await fetch(`${OPENROUTER_OFFICIAL_BASE_URL}/key`, {
         method: "GET",
-        redirect: "error",
+        redirect: "manual",
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "HTTP-Referer": "https://ai-10-business.local",
@@ -653,10 +704,13 @@ export class OpenRouterRouterService {
         },
         signal: AbortSignal.timeout(8000),
       });
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`Unexpected redirect (HTTP ${res.status}) blocked for credential security`);
+      }
       status = res.status;
       if (res.ok) {
         const body = (await res.json().catch(() => ({}))) as {
-          data?: { limit_remaining?: number | null; is_free_tier?: boolean };
+          data?: { limit_remaining?: number | null; is_free_tier?: boolean; label?: string };
         };
         const remaining =
           typeof body.data?.limit_remaining === "number" ? body.data.limit_remaining : null;
@@ -679,12 +733,18 @@ export class OpenRouterRouterService {
           .first<Record<string, unknown>>();
         return {
           ok: true,
+          source: "upstream",
           status,
-          message: "Credential validated with OpenRouter.",
+          code: "valid",
+          message: `OpenRouter HTTP ${status}: Credential validated${remaining !== null ? ` (remaining limit: ${remaining})` : ""}.`,
+          recommendedAction: "Ready for authorized routing.",
+          lastValidatedAt: now,
           credential: updated ? this.mapCredentialRow(updated) : null,
         };
       }
 
+      const errBody = await res.text().catch(() => "");
+      const sanitizedDetail = errBody.replace(/sk-or-[^\s"']+/gi, "[redacted]").slice(0, 140);
       const health: CredentialHealthStatus =
         status === 401
           ? "auth_failure"
@@ -695,7 +755,18 @@ export class OpenRouterRouterService {
               : status === 429
                 ? "rate_limited"
                 : "temporarily_unavailable";
+      const recommendedAction =
+        status === 401
+          ? "Replace this API key with a valid active OpenRouter key."
+          : status === 402
+            ? "Account has a billing restriction; keep free-only enabled or check OpenRouter account standing."
+            : status === 403
+              ? "Key lacks permission for this endpoint; check OpenRouter key settings."
+              : status === 429
+                ? "Rate limit reached on this scope; wait for cooldown or use Cloudflare fallback."
+                : "Temporary upstream OpenRouter error; retry shortly.";
       const authStatusPatch = status === 401 ? ", authorization_status = 'invalid', enabled = 0" : "";
+      const errMsg = `OpenRouter HTTP ${status}${sanitizedDetail ? `: ${sanitizedDetail}` : ""}`;
       await this.db
         .prepare(
           `UPDATE openrouter_credentials SET
@@ -706,7 +777,7 @@ export class OpenRouterRouterService {
             updated_at = ?
           WHERE id = ?`,
         )
-        .bind(health, now, String(status), `HTTP ${status}`, now, id)
+        .bind(health, now, String(status), errMsg.slice(0, 180), now, id)
         .run();
       const updated = await this.db
         .prepare("SELECT * FROM openrouter_credentials WHERE id = ?")
@@ -714,8 +785,12 @@ export class OpenRouterRouterService {
         .first<Record<string, unknown>>();
       return {
         ok: false,
+        source: "upstream",
         status,
-        message: `OpenRouter validation returned HTTP ${status}`,
+        code: `http_${status}`,
+        message: errMsg,
+        recommendedAction,
+        lastValidatedAt: now,
         credential: updated ? this.mapCredentialRow(updated) : null,
       };
     } catch (err) {
@@ -732,7 +807,20 @@ export class OpenRouterRouterService {
         )
         .bind(now, msg.slice(0, 180), now, id)
         .run();
-      return { ok: false, status: 503, message: msg, credential: null };
+      const updated = await this.db
+        .prepare("SELECT * FROM openrouter_credentials WHERE id = ?")
+        .bind(id)
+        .first<Record<string, unknown>>();
+      return {
+        ok: false,
+        source: "internal",
+        status: 503,
+        code: "network_or_runtime_error",
+        message: msg,
+        recommendedAction: "Check Worker outbound network connectivity or retry shortly.",
+        lastValidatedAt: now,
+        credential: updated ? this.mapCredentialRow(updated) : null,
+      };
     }
   }
 
@@ -744,10 +832,13 @@ export class OpenRouterRouterService {
     await this.ensureSchema();
     const res = await fetch(`${OPENROUTER_OFFICIAL_BASE_URL}/models`, {
       method: "GET",
-      redirect: "error",
+      redirect: "manual",
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(10000),
     });
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(`Unexpected redirect (HTTP ${res.status}) blocked`);
+    }
     if (!res.ok) {
       throw new Error(`OpenRouter model catalogue returned HTTP ${res.status}`);
     }
@@ -1209,7 +1300,7 @@ export class OpenRouterRouterService {
 
             const res = await fetch(`${OPENROUTER_OFFICIAL_BASE_URL}/chat/completions`, {
               method: "POST",
-              redirect: "error",
+              redirect: "manual",
               headers: {
                 Authorization: `Bearer ${apiKey}`,
                 "Content-Type": "application/json",
@@ -1219,6 +1310,9 @@ export class OpenRouterRouterService {
               body: JSON.stringify(bodyPayload),
               signal: AbortSignal.timeout(remainingMs),
             });
+            if (res.status >= 300 && res.status < 400) {
+              throw new Error(`Unexpected redirect (HTTP ${res.status}) blocked for credential security`);
+            }
 
             const latencyMs = Date.now() - reqStart;
             if (res.ok) {

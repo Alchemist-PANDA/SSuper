@@ -2112,7 +2112,7 @@ export default {
         }
         if (subAction === "validate" && request.method === "POST") {
           const result = await orSvc.validateCredential(credId, encSecret);
-          return Response.json(result, { status: result.ok ? 200 : 400, headers: corsHeaders });
+          return Response.json(result, { status: result.code === "not_found" ? 404 : 200, headers: corsHeaders });
         }
         if (subAction === "revoke" && request.method === "POST") {
           const credential = await orSvc.revokeCredential(credId);

@@ -272,7 +272,7 @@ export class OpenAICompatibleAdapter implements AIProviderAdapter {
     const signal = request.abortSignal ? AbortSignal.any([request.abortSignal, timeout]) : timeout;
     const response = await this.transport(`${this.safeBaseUrl}/chat/completions`, {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
         "Content-Type": "application/json",
@@ -285,6 +285,9 @@ export class OpenAICompatibleAdapter implements AIProviderAdapter {
       }),
       signal,
     });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error("ai_redirect_blocked");
+    }
     if (!response.ok) throw new Error(`ai_http_${response.status}`);
     const body = (await response.json()) as {
       choices?: { message?: { content?: string | Array<{ text?: string }> } }[];
@@ -322,12 +325,15 @@ export async function discoverModelsFromEndpoint(params: {
   try {
     const res = await doFetch(`${safeUrl}/models`, {
       method: "GET",
-      redirect: "error",
+      redirect: "manual",
       headers: {
         Authorization: `Bearer ${params.apiKey}`,
       },
       signal: AbortSignal.timeout(8000),
     });
+    if (res.status >= 300 && res.status < 400) {
+      return { supported: false, models: [], error: "Redirect blocked for credential security." };
+    }
     if (res.status === 404 || res.status === 405 || res.status === 501) {
       return {
         supported: false,
