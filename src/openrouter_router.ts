@@ -736,7 +736,7 @@ export class OpenRouterRouterService {
           source: "upstream",
           status,
           code: "valid",
-          message: `OpenRouter HTTP ${status}: Credential validated${remaining !== null ? ` (remaining limit: ${remaining})` : ""}.`,
+          message: `OpenRouter HTTP ${status}: Credential validated${remaining !== null ? ` (Key USD spend limit remaining: $${remaining} — not free request count)` : ""}.`,
           recommendedAction: "Ready for authorized routing.",
           lastValidatedAt: now,
           credential: updated ? this.mapCredentialRow(updated) : null,
@@ -1295,7 +1295,7 @@ export class OpenRouterRouterService {
               ],
               max_tokens: Math.min(params.maxOutputTokens || 220, 400),
               temperature: 0.3,
-              ...(settings.freeOnly ? { provider: { allow_fallbacks: false, max_price: { prompt: 0, completion: 0 } } } : {}),
+              ...(settings.freeOnly ? { provider: { max_price: { prompt: 0, completion: 0 } } } : {}),
             };
 
             const res = await fetch(`${OPENROUTER_OFFICIAL_BASE_URL}/chat/completions`, {
@@ -1409,14 +1409,43 @@ export class OpenRouterRouterService {
             } else if (status === 429) {
               const retrySec = parseRetryAfterSeconds(res.headers);
               const cooldownUntil = new Date(Date.now() + retrySec * 1000).toISOString();
-              // Conservative scope cooldown: never switch keys to evade account/app-wide 429!
+              const errText = await res.text().catch(() => "");
+              const sanitizedErr = errText.replace(/sk-or-[^\s"']+/gi, "[redacted]").slice(0, 180);
+              const isUpstreamModelLimit =
+                /upstream|provider returned error|temporarily rate-limited upstream/i.test(sanitizedErr) &&
+                !/free-models-per-min|free-models-per-day|key limit|account|credits/i.test(sanitizedErr);
+
+              if (isUpstreamModelLimit) {
+                await this.db
+                  .prepare(
+                    `UPDATE openrouter_models SET health_status = 'rate_limited', failure_count = failure_count + 1, cooldown_until = ?, updated_at = ? WHERE id = ?`,
+                  )
+                  .bind(cooldownUntil, now, model.id)
+                  .run();
+                await this.logRoutingEvent({
+                  businessId: params.businessId,
+                  taskCategory,
+                  sourceSelected: "openrouter",
+                  modelId: model.id,
+                  credentialId: cred.id,
+                  credentialLabel: cred.label,
+                  outcome: "model_rate_limited_cooldown",
+                  httpStatus: 429,
+                  latencyMs,
+                  tokensEst: 0,
+                  detail: `Model upstream 429 (${retrySec}s): ${sanitizedErr || "rate-limited"}`,
+                });
+                continue; // Try next eligible approved free model without hopping credentials
+              }
+
+              // Conservative account/app-wide scope cooldown: never hop keys to evade account/app-wide 429!
               await this.applyScopeCooldown("app:openrouter", "application", retrySec);
               await this.applyScopeCooldown(`account:${cred.accountScopeId}`, "account", retrySec);
               await this.db
                 .prepare(
-                  `UPDATE openrouter_credentials SET health_status = 'rate_limited', cooldown_until = ?, last_failure_at = ?, last_error_code = '429', updated_at = ? WHERE id = ?`,
+                  `UPDATE openrouter_credentials SET health_status = 'rate_limited', cooldown_until = ?, last_failure_at = ?, last_error_code = '429', last_error_message = ?, updated_at = ? WHERE id = ?`,
                 )
-                .bind(cooldownUntil, now, now, cred.id)
+                .bind(cooldownUntil, now, sanitizedErr || "HTTP 429", now, cred.id)
                 .run();
               await this.logRoutingEvent({
                 businessId: params.businessId,
@@ -1429,9 +1458,9 @@ export class OpenRouterRouterService {
                 httpStatus: 429,
                 latencyMs,
                 tokensEst: 0,
-                detail: `Retry-After ${retrySec}s; falling back to Cloudflare`,
+                detail: `Scope 429 (${retrySec}s): ${sanitizedErr || "falling back to Cloudflare"}`,
               });
-              break; // Do NOT hop credentials on 429; fall back to Cloudflare immediately
+              break; // Do NOT hop credentials on account/app 429; fall back to Cloudflare immediately
             } else {
               const modelCooldown = new Date(Date.now() + 60_000).toISOString();
               await this.db

@@ -340,6 +340,11 @@ export function AiManagementTab({ businesses }: AiManagementTabProps) {
                       Scope: {c.quotaScope} ({c.accountScopeId}) · Today: {c.observedRequestsToday} req /{" "}
                       {c.observedTokensToday} tok
                     </div>
+                    {c.confirmedLimitRemaining !== null && (
+                      <div className="text-[11px] text-slate-400">
+                        Key USD Spend Limit: ${c.confirmedLimitRemaining} (not free request count)
+                      </div>
+                    )}
                     {c.lastValidatedAt && (
                       <div className="text-[10px] text-slate-500">
                         Validated: {c.lastValidatedAt.slice(0, 19).replace("T", " ")} UTC
@@ -629,6 +634,7 @@ export function AiManagementTab({ businesses }: AiManagementTabProps) {
                   <span className="text-slate-200">{ev.modelId || "-"}</span> ·{" "}
                   <span className="text-slate-400">{ev.outcome}</span>
                   {ev.credentialLabel ? <span className="text-slate-500"> ({ev.credentialLabel})</span> : null}
+                  {ev.detail ? <div className="text-[11px] text-slate-500 truncate max-w-xl">{ev.detail}</div> : null}
                 </div>
                 <div className="text-[11px] text-slate-500">
                   {ev.latencyMs}ms · {ev.createdAt.slice(0, 19).replace("T", " ")}
