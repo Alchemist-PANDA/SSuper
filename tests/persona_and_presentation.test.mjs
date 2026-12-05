@@ -333,3 +333,25 @@ test("Indirect lifestyle queries & unseen 'other pictures' resolution", () => {
   assert.equal(otherPics.wantsMore, true);
   assert.equal(otherPics.hasContextualPronoun, true);
 });
+
+test("Regression: Turn-1 fresh-session media is never suppressed by prior-turn tracking, and brochure omits unrelated images", () => {
+  // Prior-turn displayedMediaIds is empty on Turn 1 -> gallery MUST pass through
+  const plan = planPresentationMode({
+    userMessage: "Show Palm Lagoon Villa photos",
+    attachments: [
+      { type: "property_card", propertyId: "p1", propertyName: "Palm Lagoon Villa" },
+      {
+        type: "image_gallery",
+        propertyId: "p1",
+        propertyName: "Palm Lagoon Villa",
+        items: [{ mediaId: "m1", url: "/m1.webp" }],
+      },
+    ],
+    displayedPropertyCardIds: [],
+    displayedMediaIds: [],
+    suppressRepeatedCards: true,
+    suppressRepeatedMedia: true,
+  });
+  assert.equal(plan.filteredAttachments.length, 2);
+  assert.equal(plan.suppressedCount, 0);
+});

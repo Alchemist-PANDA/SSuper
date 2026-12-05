@@ -54,6 +54,7 @@ import {
   compilePersonaInstructions,
   PersonaConfigSchema,
 } from "./persona_studio";
+import { QaService } from "./qa_service";
 
 const UNIVERSAL_SAFETY_CONSTRAINTS = `
 CONDUCT AND SAFETY:
@@ -2323,6 +2324,115 @@ export default {
             ]);
             return Response.json({ published: publishedRes, draft: draftRes }, { headers: corsHeaders });
           }
+        }
+      }
+
+      // QA Dashboard routes: /api/admin/qa(/*)
+      if (url.pathname.startsWith("/api/admin/qa/")) {
+        if (!env.DB) {
+          return Response.json({ error: "D1 database not configured" }, { status: 500, headers: corsHeaders });
+        }
+        const qaSvc = new QaService(env.DB);
+        const sub = url.pathname.slice("/api/admin/qa/".length);
+
+        if (sub === "overview" && request.method === "GET") {
+          const [scenarios, runs, modelComparison, humanScores] = await Promise.all([
+            qaSvc.listScenarios(),
+            qaSvc.listRuns(15),
+            qaSvc.getSafeModelComparison(),
+            qaSvc.listHumanScores(),
+          ]);
+          const latestRun = runs[0] ? await qaSvc.getRun(runs[0].id) : null;
+          return Response.json(
+            { scenarios, runs, latestRun, modelComparison, humanScores },
+            { headers: corsHeaders },
+          );
+        }
+
+        if (sub === "run" && request.method === "POST") {
+          const body = (await request.json().catch(() => ({}))) as { businessId?: string };
+          const businesses = await registry.listBusinesses();
+          const targetId = body.businessId || businesses.find((b) => b.slug === "faxzus")?.id || businesses[0]?.id;
+          if (!targetId) {
+            return Response.json({ error: "No business available for QA run" }, { status: 400, headers: corsHeaders });
+          }
+          const run = await qaSvc.executeQaSuite({
+            registry,
+            businessId: targetId,
+            env,
+            actor: "admin",
+            safetyConstraints: UNIVERSAL_SAFETY_CONSTRAINTS,
+          });
+          return Response.json({ run }, { headers: corsHeaders });
+        }
+
+        if (sub === "scenarios" && request.method === "POST") {
+          const body = (await request.json()) as {
+            category?: string;
+            split?: string;
+            turns?: string[];
+            expectedSummary?: string;
+            maxAttachmentsOnLastTurn?: number;
+            blockedBySecurity?: boolean;
+          };
+          if (!Array.isArray(body.turns) || body.turns.length === 0) {
+            return Response.json({ error: "turns array is required" }, { status: 400, headers: corsHeaders });
+          }
+          const scenario = await qaSvc.createScenario({
+            category: body.category || "custom_qa",
+            split: body.split || "held_out",
+            turns: body.turns.map((t) => String(t).slice(0, 500)),
+            expectedSummary: body.expectedSummary || "Grounded non-repetitive reply",
+            maxAttachmentsOnLastTurn: body.maxAttachmentsOnLastTurn,
+            blockedBySecurity: body.blockedBySecurity,
+          });
+          return Response.json({ scenario }, { headers: corsHeaders });
+        }
+
+        if (sub.startsWith("scenarios/") && request.method === "DELETE") {
+          const scId = decodeURIComponent(sub.slice("scenarios/".length));
+          await qaSvc.deleteScenario(scId);
+          return Response.json({ deleted: true }, { headers: corsHeaders });
+        }
+
+        if (sub === "human-score" && request.method === "POST") {
+          const body = (await request.json()) as {
+            runId: string;
+            scenarioId: string;
+            score: number;
+            failureClass?: string;
+            reviewerNote?: string;
+          };
+          const res = await qaSvc.recordHumanScore({
+            runId: body.runId,
+            scenarioId: body.scenarioId,
+            score: Number(body.score || 8),
+            failureClass: body.failureClass || "none",
+            reviewerNote: body.reviewerNote || "",
+            createdBy: "admin",
+          });
+          return Response.json(res, { headers: corsHeaders });
+        }
+
+        if (sub.startsWith("runs/") && request.method === "GET") {
+          const runId = decodeURIComponent(sub.slice("runs/".length));
+          const run = await qaSvc.getRun(runId);
+          if (!run) return Response.json({ error: "QA run not found" }, { status: 404, headers: corsHeaders });
+          return Response.json({ run }, { headers: corsHeaders });
+        }
+
+        if (sub.startsWith("export/") && request.method === "GET") {
+          const runId = decodeURIComponent(sub.slice("export/".length));
+          const run = await qaSvc.getRun(runId);
+          if (!run) return Response.json({ error: "QA run not found" }, { status: 404, headers: corsHeaders });
+          const scores = await qaSvc.listHumanScores(runId);
+          return new Response(JSON.stringify({ exportedAt: new Date().toISOString(), run, humanScores: scores }, null, 2), {
+            headers: {
+              ...corsHeaders,
+              "Content-Type": "application/json",
+              "Content-Disposition": `attachment; filename="qa-report-${runId}.json"`,
+            },
+          });
         }
       }
 

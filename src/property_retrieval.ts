@@ -1104,6 +1104,12 @@ export async function retrievePropertyResponse(params: {
           updatedMemory: memory,
           matchedPropertyIds: [],
         };
+      } else if (
+        /\b(compare|comparison|versus|vs|difference\s+between|both)\b/i.test(intent.normalizedQuery) &&
+        scored.length >= 2 &&
+        scored[1].score >= 80
+      ) {
+        targetProperties = scored.slice(0, 3).map((s) => s.prop);
       } else {
         targetProperties = [scored[0].prop];
       }
@@ -1332,11 +1338,16 @@ export async function retrievePropertyResponse(params: {
     }
 
     // Images (explicit request, tag request, "show me X", or "all info")
+    const nonDocTags = intent.requestedTags.filter((t) => t !== "floor_plan" && t !== "brochure");
+    const hasUnfulfilledDocTag =
+      (intent.requestedTags.includes("floor_plan") && !(intent.wantsFloorPlan && floorPlans.length > 0)) ||
+      (intent.requestedTags.includes("brochure") && !(intent.wantsBrochure && brochures.length > 0));
     const shouldIncludeImages =
       intent.wantsImages ||
       intent.wantsAllInfo ||
       intent.wantsMore ||
-      intent.requestedTags.length > 0 ||
+      nonDocTags.length > 0 ||
+      hasUnfulfilledDocTag ||
       (!intent.wantsVideo && !intent.wantsFloorPlan && !intent.wantsBrochure && !intent.wantsCost && !intent.wantsSpecs);
 
     if (shouldIncludeImages && images.length > 0) {
@@ -1396,9 +1407,9 @@ export async function retrievePropertyResponse(params: {
       }
     }
 
-    if (replyLines.length === 0) {
+    if (replyLines.length === 0 || targetProperties.length > 1) {
       replyLines.push(
-        `**${prop.name}**${prop.location ? ` (${prop.location})` : ""} — ${priceLabel}. ${prop.description || ""}`.trim(),
+        `${targetProperties.length > 1 ? "• " : ""}**${prop.name}**${prop.location ? ` (${prop.location})` : ""} — ${priceLabel}. ${prop.description || ""}`.trim(),
       );
     }
   }

@@ -436,6 +436,14 @@ export async function handleD1ChatRequest(params: {
     lead.propertyMemory.currentPropertyId = undefined;
   }
 
+  // Capture prior-turn displayed IDs BEFORE retrievePropertyResponse appends this turn's media
+  const prevDisplayedCardIds = Array.isArray(lead.propertyMemory?.displayedPropertyCardIds)
+    ? [...lead.propertyMemory.displayedPropertyCardIds]
+    : [];
+  const prevDisplayedMediaIds = Array.isArray(lead.propertyMemory?.displayedMediaIds)
+    ? [...lead.propertyMemory.displayedMediaIds]
+    : [];
+
   // Hybrid Property & Media Retrieval (deterministic fast path, zero extra AI calls)
   let replyText = consultative.text;
   let providerName = "deterministic";
@@ -505,14 +513,11 @@ export async function handleD1ChatRequest(params: {
   const displayedCardIds = Array.isArray(workingMemory.displayedPropertyCardIds)
     ? workingMemory.displayedPropertyCardIds
     : [];
-  const displayedMediaIds = Array.isArray(workingMemory.displayedMediaIds)
-    ? workingMemory.displayedMediaIds
-    : [];
   const presentationPlan = planPresentationMode({
     userMessage,
     attachments: responseAttachments,
-    displayedPropertyCardIds: displayedCardIds,
-    displayedMediaIds,
+    displayedPropertyCardIds: prevDisplayedCardIds,
+    displayedMediaIds: prevDisplayedMediaIds,
     suppressRepeatedCards: activePersona ? activePersona.presentationBehaviour.suppressRepeatedCards : true,
     suppressRepeatedMedia: activePersona ? activePersona.presentationBehaviour.suppressRepeatedMedia : true,
   });

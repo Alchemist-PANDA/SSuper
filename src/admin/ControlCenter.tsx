@@ -9,6 +9,7 @@ import { CrmManagementTab } from "./CrmManagementTab";
 import { AiManagementTab } from "./AiManagementTab";
 import { AuditLogsTab } from "./AuditLogsTab";
 import { EmployeeStudioTab } from "./EmployeeStudioTab";
+import { QaDashboardTab } from "./QaDashboardTab";
 import {
   Buildings,
   ChartPieSlice,
@@ -21,9 +22,10 @@ import {
   SignOut,
   User,
   LockSimple,
+  ShieldCheck,
 } from "@phosphor-icons/react";
 
-type ActiveTab = "overview" | "businesses" | "crm" | "ai" | "studio" | "audit";
+type ActiveTab = "overview" | "businesses" | "crm" | "ai" | "studio" | "qa" | "audit";
 
 export default function ControlCenter() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
@@ -424,6 +426,7 @@ export default function ControlCenter() {
             { id: "crm", label: "CRM Sync", icon: Database },
             { id: "ai", label: "AI Policies", icon: Lightning },
             { id: "studio", label: "Employee Studio", icon: User },
+            { id: "qa", label: "QA Suite", icon: ShieldCheck },
             { id: "audit", label: "Audit Logs", icon: ClockCounterClockwise },
           ].map((t) => {
             const Icon = t.icon;
@@ -496,6 +499,7 @@ export default function ControlCenter() {
           { id: "crm", label: "CRM Sync" },
           { id: "ai", label: "AI Policies" },
           { id: "studio", label: "Employee Studio" },
+          { id: "qa", label: "QA Suite" },
           { id: "audit", label: "Audit" },
         ].map((t) => (
           <button
@@ -555,6 +559,8 @@ export default function ControlCenter() {
           {activeTab === "ai" && <AiManagementTab businesses={businesses} />}
 
           {activeTab === "studio" && <EmployeeStudioTab businesses={businesses} />}
+
+          {activeTab === "qa" && <QaDashboardTab businesses={businesses} />}
 
           {activeTab === "audit" && <AuditLogsTab businesses={businesses} />}
         </div>

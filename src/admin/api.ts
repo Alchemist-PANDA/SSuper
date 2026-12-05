@@ -681,4 +681,88 @@ export const adminApi = {
       body: JSON.stringify(payload),
     });
   },
+
+  // QA Dashboard
+  getQaOverview(): Promise<{
+    scenarios: Array<{ id: string; category: string; split: string; turns: string[]; expected: Record<string, unknown> }>;
+    runs: Array<{
+      id: string;
+      businessId: string;
+      totalScenarios: number;
+      passedScenarios: number;
+      mediaRecallPct: number;
+      mediaPrecisionPct: number;
+      avgSalesScore: number;
+      avgLatencyMs: number;
+      createdAt: string;
+    }>;
+    latestRun: {
+      id: string;
+      totalScenarios: number;
+      passedScenarios: number;
+      mediaRecallPct: number;
+      mediaPrecisionPct: number;
+      avgSalesScore: number;
+      avgLatencyMs: number;
+      results: Array<{
+        id: string;
+        category: string;
+        split: string;
+        passed: boolean;
+        failureClass: string;
+        latencyMs: number;
+        expectedSummary: string;
+        actualReply: string;
+        attachmentsCount: number;
+        provider: string;
+        turns: Array<{ user: string; reply: string; attachmentsCount: number; provider: string; latencyMs: number }>;
+      }>;
+    } | null;
+    modelComparison: Array<Record<string, unknown>>;
+    humanScores: Array<Record<string, unknown>>;
+  }> {
+    return adminFetch("/api/admin/qa/overview");
+  },
+
+  runQaSuite(businessId?: string): Promise<{ run: Record<string, unknown> }> {
+    return adminFetch("/api/admin/qa/run", {
+      method: "POST",
+      body: JSON.stringify({ businessId }),
+    });
+  },
+
+  createQaScenario(payload: {
+    category: string;
+    split: string;
+    turns: string[];
+    expectedSummary: string;
+    maxAttachmentsOnLastTurn?: number;
+    blockedBySecurity?: boolean;
+  }): Promise<{ scenario: Record<string, unknown> }> {
+    return adminFetch("/api/admin/qa/scenarios", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteQaScenario(id: string): Promise<{ deleted: boolean }> {
+    return adminFetch(`/api/admin/qa/scenarios/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  getQaRun(runId: string): Promise<{ run: Record<string, unknown> }> {
+    return adminFetch(`/api/admin/qa/runs/${encodeURIComponent(runId)}`);
+  },
+
+  submitQaHumanScore(payload: {
+    runId: string;
+    scenarioId: string;
+    score: number;
+    failureClass: string;
+    reviewerNote: string;
+  }): Promise<{ id: string }> {
+    return adminFetch("/api/admin/qa/human-score", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
 };
