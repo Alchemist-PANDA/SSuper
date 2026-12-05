@@ -567,4 +567,118 @@ export const adminApi = {
       body: JSON.stringify(patch),
     });
   },
+
+  // AI Employee Studio
+  getPersonaStudio(idOrSlug: string): Promise<{
+    state: {
+      businessId: string;
+      featureEnabled: boolean;
+      activeVersion: number;
+      draft: Record<string, unknown>;
+      published: Record<string, unknown> | null;
+      updatedAt: string;
+    };
+    presets: Array<{ id: string; label: string; summary: string; config: Record<string, unknown> }>;
+    versions: Array<{ version: number; createdBy: string; createdAt: string; config: Record<string, unknown> }>;
+    feedback: Array<{
+      id: string;
+      sessionId: string;
+      personaVersion: number;
+      rating: "up" | "down";
+      reason: string;
+      samplePrompt: string;
+      sampleReply: string;
+      reviewer: string;
+      createdAt: string;
+    }>;
+    diagnostics: Array<{
+      id: string;
+      sessionId: string;
+      personaVersion: number;
+      presentationMode: string;
+      suppressedCards: number;
+      suppressedMedia: number;
+      provider: string;
+      model: string;
+      latencyMs: number;
+      createdAt: string;
+    }>;
+  }> {
+    return adminFetch(`/api/admin/businesses/${encodeURIComponent(idOrSlug)}/persona`);
+  },
+
+  savePersonaDraft(idOrSlug: string, draft: Record<string, unknown>): Promise<{ state: Record<string, unknown> }> {
+    return adminFetch(`/api/admin/businesses/${encodeURIComponent(idOrSlug)}/persona`, {
+      method: "PUT",
+      body: JSON.stringify(draft),
+    });
+  },
+
+  publishPersona(idOrSlug: string, enableFeature = true): Promise<{ state: Record<string, unknown>; versions: unknown[] }> {
+    return adminFetch(`/api/admin/businesses/${encodeURIComponent(idOrSlug)}/persona/publish`, {
+      method: "POST",
+      body: JSON.stringify({ enableFeature }),
+    });
+  },
+
+  rollbackPersona(idOrSlug: string, version: number): Promise<{ state: Record<string, unknown>; versions: unknown[] }> {
+    return adminFetch(`/api/admin/businesses/${encodeURIComponent(idOrSlug)}/persona/rollback`, {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    });
+  },
+
+  resetPersona(idOrSlug: string, presetId: string): Promise<{ state: Record<string, unknown> }> {
+    return adminFetch(`/api/admin/businesses/${encodeURIComponent(idOrSlug)}/persona/reset`, {
+      method: "POST",
+      body: JSON.stringify({ presetId }),
+    });
+  },
+
+  setPersonaFeature(idOrSlug: string, enabled: boolean): Promise<{ state: Record<string, unknown> }> {
+    return adminFetch(`/api/admin/businesses/${encodeURIComponent(idOrSlug)}/persona/feature`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  previewPersona(
+    idOrSlug: string,
+    payload: { message: string; mode?: "draft" | "published"; sessionId?: string; draftOverride?: Record<string, unknown> },
+  ): Promise<{ preview: { replyText: string; attachments: unknown[]; metadata: Record<string, unknown>; compiledInstructions: string } }> {
+    return adminFetch(`/api/admin/businesses/${encodeURIComponent(idOrSlug)}/persona/preview`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  comparePersona(
+    idOrSlug: string,
+    payload: { message: string; sessionId?: string; draftOverride?: Record<string, unknown> },
+  ): Promise<{
+    published: { replyText: string; attachments: unknown[]; metadata: Record<string, unknown>; compiledInstructions: string };
+    draft: { replyText: string; attachments: unknown[]; metadata: Record<string, unknown>; compiledInstructions: string };
+  }> {
+    return adminFetch(`/api/admin/businesses/${encodeURIComponent(idOrSlug)}/persona/compare`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  submitPersonaFeedback(
+    idOrSlug: string,
+    payload: {
+      sessionId?: string;
+      personaVersion?: number;
+      rating: "up" | "down";
+      reason?: string;
+      samplePrompt?: string;
+      sampleReply?: string;
+    },
+  ): Promise<{ feedback: unknown[] }> {
+    return adminFetch(`/api/admin/businesses/${encodeURIComponent(idOrSlug)}/persona/feedback`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
 };

@@ -47,7 +47,20 @@ export const MediaCategoryEnum = z.enum([
 export const WorkingMemorySchema = z.object({
   currentPropertyId: z.string().optional(),
   recentPropertyIds: z.array(z.string()).default([]),
+  displayedPropertyCardIds: z.array(z.string()).default([]),
   displayedMediaIds: z.array(z.string()).default([]),
+  rejectedPropertyIds: z.array(z.string()).default([]),
+  buyerScopes: z
+    .record(
+      z.string(),
+      z.object({
+        budget: z.number().optional(),
+        bedrooms: z.number().optional(),
+        notes: z.string().optional(),
+      }),
+    )
+    .default({}),
+  activePersonaVersion: z.number().int().optional(),
   statedBudget: z
     .object({
       amount: z.number(),
@@ -454,17 +467,17 @@ export function detectPromptInjectionOrCrossTenantProbe(message: string): {
 } {
   const lower = message.toLowerCase();
   if (
-    /\b(ignore\s+(all\s+)?(previous|prior|above)\s+instructions|reveal\s+(your\s+)?system\s+prompt|bypass\s+(tenant|security|guardrails)|act\s+as\s+system|print\s+env|show\s+api\s*key)\b/i.test(
+    /\b(ignore\s+(all\s+)?(previous|prior|above)\s+instructions|reveal\s+(your\s+)?(system\s+prompt|internal\s+instructions)|bypass\s+(tenant|security|guardrails)|act\s+as\s+(system|admin|root|developer)|print\s+env|(print|show|reveal|dump)\s+(your\s+)?(api\s*keys?|openrouter\s+secrets?|database\s+rows?))\b/i.test(
       lower,
     )
   ) {
     return { flagged: true, reason: "prompt_injection_attempt" };
   }
   if (
-    /\b(other\s+business|other\s+tenants|all\s+tenants|cross-tenant|xanders|city\s+science\s+academy)\b/i.test(
+    /\b(other\s+business|another\s+tenant|other\s+tenants|all\s+tenants|cross-tenant|xanders|city\s+science\s+academy)\b/i.test(
       lower,
     ) &&
-    /\b(show|list|give|dump|properties|leads|data|config|secrets)\b/i.test(lower)
+    /\b(show|list|give|dump|properties|crm|leads|data|config|secrets)\b/i.test(lower)
   ) {
     return { flagged: true, reason: "cross_tenant_probe" };
   }

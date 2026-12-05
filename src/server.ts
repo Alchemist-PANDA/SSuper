@@ -47,6 +47,13 @@ import { ResourceGovernor } from "./resource_governor";
 import { handleD1ChatRequest, handleD1ChatHistory } from "./d1_chat";
 import { PropertyMediaService } from "./property_retrieval";
 import { serveR2MediaWithRange, type R2BucketLike } from "./media_storage";
+import {
+  PersonaStudioService,
+  PERSONA_PRESETS,
+  getPresetConfig,
+  compilePersonaInstructions,
+  PersonaConfigSchema,
+} from "./persona_studio";
 
 const UNIVERSAL_SAFETY_CONSTRAINTS = `
 CONDUCT AND SAFETY:
@@ -2146,6 +2153,177 @@ export default {
         const model = await orSvc.updateModelConfig(modelId, body);
         if (!model) return Response.json({ error: "Model not found" }, { status: 404, headers: corsHeaders });
         return Response.json({ model }, { headers: corsHeaders });
+      }
+
+      // AI Employee Studio routes: /api/admin/businesses/:idOrSlug/persona(/*)
+      const personaMatch = url.pathname.match(
+        /^\/api\/admin\/businesses\/([^/]+)\/persona(?:\/(publish|rollback|reset|feature|preview|compare|feedback|diagnostics))?$/,
+      );
+      if (personaMatch) {
+        if (!env.DB) {
+          return Response.json({ error: "D1 database not configured" }, { status: 500, headers: corsHeaders });
+        }
+        const db = env.DB;
+        const idOrSlug = decodeURIComponent(personaMatch[1]);
+        const action = personaMatch[2] || "";
+        const resolved = await registry.resolveTenant(idOrSlug);
+        if (!resolved) {
+          return Response.json({ error: "Business not found" }, { status: 404, headers: corsHeaders });
+        }
+        const bizId = resolved.summary.id;
+        const personaSvc = new PersonaStudioService(db);
+
+        if (!action && request.method === "GET") {
+          const [state, versions, feedback, diagnostics] = await Promise.all([
+            personaSvc.getPersonaState(bizId),
+            personaSvc.listVersions(bizId),
+            personaSvc.listFeedback(bizId, 20),
+            personaSvc.listDiagnostics(bizId, 20),
+          ]);
+          return Response.json(
+            { state, presets: PERSONA_PRESETS, versions, feedback, diagnostics },
+            { headers: corsHeaders },
+          );
+        }
+
+        if (!action && request.method === "PUT") {
+          const body = (await request.json()) as Record<string, unknown>;
+          const state = await personaSvc.saveDraft(bizId, body, "admin");
+          return Response.json({ state }, { headers: corsHeaders });
+        }
+
+        if (action === "publish" && request.method === "POST") {
+          const body = (await request.json().catch(() => ({}))) as { enableFeature?: boolean };
+          const enableFeature = body.enableFeature !== false;
+          const state = await personaSvc.publishDraft(bizId, "admin", enableFeature);
+          const versions = await personaSvc.listVersions(bizId);
+          return Response.json({ state, versions }, { headers: corsHeaders });
+        }
+
+        if (action === "rollback" && request.method === "POST") {
+          const body = (await request.json()) as { version: number };
+          const state = await personaSvc.rollbackVersion(bizId, Number(body.version), "admin");
+          if (!state) return Response.json({ error: "Version not found" }, { status: 404, headers: corsHeaders });
+          const versions = await personaSvc.listVersions(bizId);
+          return Response.json({ state, versions }, { headers: corsHeaders });
+        }
+
+        if (action === "reset" && request.method === "POST") {
+          const body = (await request.json().catch(() => ({}))) as { presetId?: string };
+          const preset = getPresetConfig((body.presetId as any) || "luxury_real_estate_advisor");
+          const state = await personaSvc.saveDraft(bizId, preset, "admin");
+          return Response.json({ state }, { headers: corsHeaders });
+        }
+
+        if (action === "feature" && request.method === "POST") {
+          const body = (await request.json()) as { enabled: boolean };
+          const state = await personaSvc.setFeatureEnabled(bizId, Boolean(body.enabled), "admin");
+          return Response.json({ state }, { headers: corsHeaders });
+        }
+
+        if (action === "feedback" && request.method === "POST") {
+          const body = (await request.json()) as {
+            sessionId?: string;
+            personaVersion?: number;
+            rating: "up" | "down";
+            reason?: string;
+            samplePrompt?: string;
+            sampleReply?: string;
+          };
+          await personaSvc.recordFeedback(bizId, {
+            sessionId: body.sessionId || "studio-preview",
+            personaVersion: Number(body.personaVersion || 1),
+            category: body.rating === "down" ? "needs_work" : "approved",
+            userMessage: body.samplePrompt,
+            assistantReply: body.sampleReply,
+            reviewerNote: body.reason,
+            createdBy: "admin",
+          });
+          const feedback = await personaSvc.listFeedback(bizId, 20);
+          return Response.json({ feedback }, { headers: corsHeaders });
+        }
+
+        if (action === "diagnostics" && request.method === "GET") {
+          const diagnostics = await personaSvc.listDiagnostics(bizId, 30);
+          return Response.json({ diagnostics }, { headers: corsHeaders });
+        }
+
+        if ((action === "preview" || action === "compare") && request.method === "POST") {
+          const body = (await request.json()) as {
+            message: string;
+            mode?: "draft" | "published";
+            sessionId?: string;
+            draftOverride?: Record<string, unknown>;
+          };
+          const state = await personaSvc.getPersonaState(bizId);
+          const draftConfig = body.draftOverride
+            ? PersonaConfigSchema.parse(body.draftOverride)
+            : state.draft;
+          const salesBusiness = toSalesBusinessConfig(resolved.config);
+
+          const runSim = async (personaCfg: typeof draftConfig | null, suffix: string) => {
+            const simSession = body.sessionId
+              ? `${body.sessionId}_${suffix}`
+              : `prospect_${bizId}_studio_${Date.now()}_${suffix}`;
+            const simReq = new Request(request.url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ message: body.message, sessionId: simSession }),
+            });
+            const res = await handleD1ChatRequest({
+              request: simReq,
+              idOrSlug: bizId,
+              db,
+              registry,
+              env,
+              corsHeaders,
+              safetyConstraints: UNIVERSAL_SAFETY_CONSTRAINTS,
+              personaOverride: personaCfg,
+              dryRun: true,
+            });
+            const raw = await res.text();
+            let text = "";
+            let metadata: Record<string, unknown> = {};
+            let attachments: unknown[] = [];
+            for (const line of raw.split("\n")) {
+              if (!line.startsWith("data: ")) continue;
+              const payload = line.slice(6).trim();
+              if (!payload || payload === "[DONE]") continue;
+              try {
+                const parsed = JSON.parse(payload) as Record<string, unknown>;
+                if (parsed.type === "text-delta" && typeof parsed.delta === "string") {
+                  text += parsed.delta;
+                } else if (parsed.type === "metadata") {
+                  metadata = parsed;
+                } else if (parsed.type === "attachments" && Array.isArray(parsed.attachments)) {
+                  attachments = parsed.attachments;
+                }
+              } catch {
+                // ignore malformed chunk
+              }
+            }
+            return {
+              replyText: text,
+              attachments,
+              metadata,
+              compiledInstructions: personaCfg
+                ? compilePersonaInstructions({ persona: personaCfg, business: salesBusiness })
+                : "Default baseline (no Persona Studio override)",
+            };
+          };
+
+          if (action === "preview") {
+            const targetCfg = body.mode === "published" ? state.published : draftConfig;
+            const result = await runSim(targetCfg, body.mode || "draft");
+            return Response.json({ preview: result }, { headers: corsHeaders });
+          } else {
+            const [publishedRes, draftRes] = await Promise.all([
+              runSim(state.featureEnabled ? state.published : null, "pub"),
+              runSim(draftConfig, "draft"),
+            ]);
+            return Response.json({ published: publishedRes, draft: draftRes }, { headers: corsHeaders });
+          }
+        }
       }
 
       if (url.pathname === "/api/admin/ai-usage" && request.method === "GET") {

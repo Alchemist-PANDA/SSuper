@@ -79,6 +79,7 @@ export interface PropertyConversationMemory {
   currentPropertyId?: string;
   recentPropertyIds: string[];
   displayedMediaIds: string[];
+  rejectedPropertyIds?: string[];
   statedBudget?: { amount: number; currency?: string };
   statedRequirements?: string[];
 }
@@ -635,7 +636,10 @@ export function parsePropertyQueryIntent(message: string): ParsedQueryIntent {
   const wantsAllInfo = /\b(all.*information|full details|everything|complete details|send all)\b/.test(
     norm,
   );
-  const wantsMore = /\b(more\s+(pics|pictures|photos|images)|more\b)\b/.test(norm);
+  const wantsMore =
+    /\b(more\s+(pics|pictures|photos|images)|other\s+(pics|pictures|photos|images)|different\s+(pics|pictures|photos|images)|unseen\s+(pics|pictures|photos|images)|more\b)\b/.test(
+      norm,
+    );
   const wantsCost = /\b(how much|price|cost|kitne|qeemat)\b/.test(norm);
   const wantsSpecs = /\b(how many|bedroom|bedrooms|bhk|bathroom|bathrooms|bath|area|sqft|sq\s*ft|square\s*feet|size|where\s+is|location)\b/.test(
     norm,
@@ -650,6 +654,20 @@ export function parsePropertyQueryIntent(message: string): ParsedQueryIntent {
       requestedTags.push(rule.tag);
     }
   }
+  const addTag = (tag: MediaTagCategory) => {
+    if (!requestedTags.includes(tag)) requestedTags.push(tag);
+  };
+  if (/\b(cook|cooking|chef|meal|culinary)\b/.test(norm)) addTag("kitchen");
+  if (/\b(evenings?|hang\s*out|relax|gather|family\s+time|lounge)\b/.test(norm)) {
+    addTag("living_room");
+    addTag("garden");
+  }
+  if (/\b(outdoor|outside|yard|patio|bbq|fresh\s+air)\b/.test(norm)) {
+    addTag("garden");
+    addTag("swimming_pool");
+    addTag("exterior");
+  }
+  if (/\b(park\s*(?:the|my|our)?\s*car|garage|driveway|cars?)\b/.test(norm)) addTag("parking");
 
   let ordinalIndex: number | null = null;
   if (/\b(first|1st)\b/.test(norm)) ordinalIndex = 0;
@@ -658,7 +676,8 @@ export function parsePropertyQueryIntent(message: string): ParsedQueryIntent {
 
   const hasContextualPronoun =
     /\b(it|its|that|this|the property|that mansion|that villa|that house|that apartment)\b/.test(norm) ||
-    ordinalIndex !== null;
+    ordinalIndex !== null ||
+    wantsMore;
 
   // Budget parsing: "under AED 2 million", "under 500k", "below 1.5m"
   let maxPrice: number | null = null;
@@ -793,7 +812,7 @@ const GENERIC_TYPE_OR_SPEC_TOKENS = new Set([
   "how", "many", "area", "sqft", "size", "location", "where", "about", "what", "tell",
 ]);
 
-function hasSpecificPropertyMatch(prop: PropertyRecord, intent: ParsedPropertyQueryIntent): boolean {
+function hasSpecificPropertyMatch(prop: PropertyRecord, intent: ParsedQueryIntent): boolean {
   const normName = normalizeText(prop.name);
   const normAliases = prop.aliases.map((a) => normalizeText(a)).filter(Boolean);
   const normKeywords = prop.keywords.map((k) => normalizeText(k)).filter(Boolean);
@@ -854,9 +873,11 @@ export async function retrievePropertyResponse(params: {
     currentPropertyId: params.memory?.currentPropertyId,
     recentPropertyIds: [...(params.memory?.recentPropertyIds || [])],
     displayedMediaIds: [...(params.memory?.displayedMediaIds || [])],
+    rejectedPropertyIds: [...(params.memory?.rejectedPropertyIds || [])],
     statedBudget: params.memory?.statedBudget,
     statedRequirements: [...(params.memory?.statedRequirements || [])],
   };
+  const rejectedSet = new Set(memory.rejectedPropertyIds || []);
 
   const intent = parsePropertyQueryIntent(params.message);
   if (intent.maxPrice !== null) {
@@ -973,6 +994,7 @@ export async function retrievePropertyResponse(params: {
   // 2. Score published properties against query (with per-tenant MiniSearch fuzzy fallback)
   if (targetProperties.length === 0) {
     let scored: Array<{ prop: PropertyRecord; score: number; fuzzyMatched?: boolean }> = published
+      .filter((prop) => !rejectedSet.has(prop.id) || scorePropertyMatch(prop, intent) >= 80)
       .map((prop) => ({ prop, score: scorePropertyMatch(prop, intent) }))
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score);
@@ -1014,6 +1036,7 @@ export async function retrievePropertyResponse(params: {
     if (
       (intent.hasContextualPronoun || intent.wantsCost || intent.wantsSpecs || intent.requestedTags.length > 0) &&
       memory.currentPropertyId &&
+      !rejectedSet.has(memory.currentPropertyId) &&
       (!scored[0] || scored[0].score < 80)
     ) {
       const ctxProp = published.find((p) => p.id === memory.currentPropertyId);
@@ -1337,24 +1360,32 @@ export async function retrievePropertyResponse(params: {
           );
         }
       }
-      // For "more pictures", prioritize unseen media first
+      // For "more pictures" / "other pictures", prioritize unseen media first and never silently repeat all already-shown photos
+      let shouldEmitGallery = true;
       if (intent.wantsMore) {
         const unseen = selected.filter((img) => !memory.displayedMediaIds.includes(img.id));
         if (unseen.length > 0) {
           selected = unseen;
+        } else {
+          shouldEmitGallery = false;
+          replyLines.push(
+            `You have already seen all ${selected.length} uploaded photo(s) for **${prop.name}**.`,
+          );
         }
       }
-      const galleryItems = selected.slice(0, 6).map((img) => {
-        memory.displayedMediaIds.push(img.id);
-        return {
-          mediaId: img.id,
-          url: buildMediaServingUrl(params.businessId, img),
-          thumbnailUrl: img.thumbnailUrl || buildMediaServingUrl(params.businessId, img),
-          caption: img.caption || img.filename,
-          tags: img.tags,
-          mimeType: img.mimeType,
-        };
-      });
+      const galleryItems = shouldEmitGallery
+        ? selected.slice(0, 6).map((img) => {
+            memory.displayedMediaIds.push(img.id);
+            return {
+              mediaId: img.id,
+              url: buildMediaServingUrl(params.businessId, img),
+              thumbnailUrl: img.thumbnailUrl || buildMediaServingUrl(params.businessId, img),
+              caption: img.caption || img.filename,
+              tags: img.tags,
+              mimeType: img.mimeType,
+            };
+          })
+        : [];
       if (galleryItems.length > 0) {
         attachments.push({
           type: "image_gallery",
