@@ -1,477 +1,622 @@
 import { useState, useEffect } from "react";
 import { adminApi } from "./api";
 import type { BusinessSummary } from "../types/tenant";
-import { Lightning, ShieldCheck, Cpu, ArrowsClockwise, CheckCircle, WarningCircle } from "@phosphor-icons/react";
+import {
+  Lightning,
+  ShieldCheck,
+  Cpu,
+  ArrowsClockwise,
+  CheckCircle,
+  WarningCircle,
+  Key,
+  Trash,
+  Prohibit,
+} from "@phosphor-icons/react";
 
 interface AiManagementTabProps {
   businesses: BusinessSummary[];
 }
 
-interface PresetInfo {
-  id: string;
-  label: string;
-  baseUrl: string;
-  defaultModel: string;
-  supportsModelDiscovery: boolean;
-  requiresApiKey: boolean;
-  notes?: string;
-}
-
-function detectKeySuggestion(rawKey: string): { suggested?: string; unsupported?: string } {
-  const k = rawKey.trim();
-  if (!k) return {};
-  if (k.startsWith("sk-ant-")) {
-    return {
-      unsupported:
-        "Anthropic native keys (sk-ant-) use the Anthropic Messages API, which is not directly supported. Use OpenRouter or an OpenAI-compatible proxy.",
-    };
-  }
-  if (k.startsWith("sk-or-")) return { suggested: "openrouter" };
-  if (k.startsWith("gsk_")) return { suggested: "groq" };
-  if (k.startsWith("AIza")) return { suggested: "gemini" };
-  if (k.startsWith("sk-")) return { suggested: "openai" };
-  return {};
-}
+type OpenRouterState = Awaited<ReturnType<typeof adminApi.getOpenRouterState>>;
 
 export function AiManagementTab({ businesses }: AiManagementTabProps) {
+  const [orState, setOrState] = useState<OpenRouterState | null>(null);
   const [usageMap, setUsageMap] = useState<Record<string, { calls: number; errors: number }>>({});
-  const [presets, setPresets] = useState<PresetInfo[]>([]);
-  const [provider, setProvider] = useState("cloudflare");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState("@cf/zai-org/glm-4.7-flash");
-  const [maxOutputTokens, setMaxOutputTokens] = useState(220);
-  const [timeoutMs, setTimeoutMs] = useState(12000);
-  const [hasStoredKey, setHasStoredKey] = useState(false);
-  const [keyLast4, setKeyLast4] = useState("");
-  const [activeSummary, setActiveSummary] = useState({ provider: "cloudflare", model: "@cf/zai-org/glm-4.7-flash" });
-
-  const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
-  const [discovering, setDiscovering] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
-  const [keyHint, setKeyHint] = useState<{ suggested?: string; unsupported?: string }>({});
 
-  const loadSettingsAndUsage = async () => {
+  // Credential Form (6 Contributor Slots)
+  const [slotIndex, setSlotIndex] = useState<number>(1);
+  const [contributorName, setContributorName] = useState("");
+  const [accountScopeId, setAccountScopeId] = useState("");
+  const [label, setLabel] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [authorizedNow, setAuthorizedNow] = useState(true);
+  const [sharedPermitted, setSharedPermitted] = useState(false);
+
+  // Model Filter
+  const [modelSearch, setModelSearch] = useState("");
+  const [freeOnlyFilter, setFreeOnlyFilter] = useState(true);
+
+  const loadAll = async () => {
     try {
-      const [usageRes, settingsRes] = await Promise.all([
-        adminApi.getAiUsage().catch(() => ({ usage: [], model: "@cf/zai-org/glm-4.7-flash" })),
-        adminApi.getGlobalAiSettings().catch(() => null),
+      const [stateRes, usageRes] = await Promise.all([
+        adminApi.getOpenRouterState(),
+        adminApi.getAiUsage().catch(() => ({ usage: [] as Array<{ businessId: string; calls: number; errors: number }> })),
       ]);
+      setOrState(stateRes);
       const next: Record<string, { calls: number; errors: number }> = {};
       for (const u of usageRes.usage || []) {
         next[u.businessId] = { calls: u.calls, errors: u.errors };
       }
       setUsageMap(next);
-      if (settingsRes) {
-        setPresets(settingsRes.presets || []);
-        const s = settingsRes.settings;
-        setProvider(s.provider || "cloudflare");
-        setBaseUrl(s.baseUrl || "");
-        setModel(s.model || "@cf/zai-org/glm-4.7-flash");
-        setMaxOutputTokens(s.maxOutputTokens || 220);
-        setTimeoutMs(s.timeoutMs || 12000);
-        setHasStoredKey(Boolean(s.hasApiKey));
-        setKeyLast4(s.keyLast4 || "");
-        setActiveSummary({ provider: s.provider || "cloudflare", model: s.model || "@cf/zai-org/glm-4.7-flash" });
-      }
-    } catch {
-      // ignore
+    } catch (err) {
+      setStatusMsg({
+        type: "err",
+        text: err instanceof Error ? err.message : "Failed to load AI routing state",
+      });
+    } finally {
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadSettingsAndUsage();
+    void loadAll();
   }, [businesses.length]);
 
-  const selectedPreset = presets.find((p) => p.id === provider);
-
-  const handleProviderChange = (nextId: string) => {
-    setProvider(nextId);
-    setDiscoveredModels([]);
-    setStatusMsg(null);
-    const preset = presets.find((p) => p.id === nextId);
-    if (preset) {
-      setBaseUrl(preset.baseUrl);
-      if (preset.defaultModel) setModel(preset.defaultModel);
-      else if (nextId === "custom") setModel("");
-    }
-  };
-
-  const handleApiKeyChange = (val: string) => {
-    setApiKey(val);
-    setKeyHint(detectKeySuggestion(val));
-  };
-
-  const handleFetchModels = async () => {
-    setDiscovering(true);
+  const handleUpdateSettings = async (patch: Record<string, unknown>, okText: string) => {
+    setBusy(true);
     setStatusMsg(null);
     try {
-      const res = await adminApi.discoverAiModels({ provider, baseUrl, apiKey: apiKey || undefined });
-      setDiscoveredModels(res.models || []);
-      if (res.models?.length > 0) {
-        if (!model.trim()) setModel(res.models[0]);
-        setStatusMsg({ type: "ok", text: `Discovered ${res.models.length} models.` });
-      } else {
-        setStatusMsg({ type: "err", text: res.error || "No models returned; enter model ID manually." });
-      }
+      await adminApi.updateOpenRouterSettings(patch);
+      await loadAll();
+      setStatusMsg({ type: "ok", text: okText });
     } catch (err) {
-      setStatusMsg({ type: "err", text: err instanceof Error ? err.message : "Model discovery failed" });
+      setStatusMsg({ type: "err", text: err instanceof Error ? err.message : "Update failed" });
     } finally {
-      setDiscovering(false);
+      setBusy(false);
     }
   };
 
-  const handleTestConnection = async () => {
-    setTesting(true);
-    setStatusMsg(null);
-    try {
-      const res = await adminApi.testGlobalAiConnection({
-        provider,
-        baseUrl,
-        apiKey: apiKey || undefined,
-        model: model || undefined,
-        timeoutMs,
-      });
-      if (res.discoveredModels?.length) setDiscoveredModels(res.discoveredModels);
-      if (res.ok) {
-        setStatusMsg({ type: "ok", text: `Connection verified in ${res.latencyMs} ms.` });
-      } else {
-        setStatusMsg({ type: "err", text: res.error || "Connection test failed." });
-      }
-    } catch (err) {
-      setStatusMsg({ type: "err", text: err instanceof Error ? err.message : "Connection test failed" });
-    } finally {
-      setTesting(false);
+  const handleAddCredential = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!contributorName.trim() || !accountScopeId.trim() || !label.trim() || !apiKey.trim()) {
+      setStatusMsg({ type: "err", text: "Contributor name, account scope, label, and API key are required." });
+      return;
     }
-  };
-
-  const handleActivateGlobally = async () => {
-    setSaving(true);
+    setBusy(true);
     setStatusMsg(null);
     try {
-      await adminApi.saveGlobalAiSettings({
-        provider,
-        baseUrl,
-        apiKey: apiKey || undefined,
-        model,
-        maxOutputTokens,
-        timeoutMs,
+      await adminApi.addOpenRouterCredential({
+        slotIndex,
+        contributorName: contributorName.trim(),
+        accountScopeId: accountScopeId.trim(),
+        label: label.trim(),
+        apiKey: apiKey.trim(),
+        authorizationStatus: authorizedNow ? "authorized" : "pending_authorization",
+        sharedUsagePermitted: sharedPermitted,
+        enabled: authorizedNow,
+        freeOnly: true,
+        quotaScope: "account",
       });
       setApiKey("");
-      setKeyHint({});
-      await loadSettingsAndUsage();
-      setStatusMsg({ type: "ok", text: `Activated ${provider} (${model}) globally for all businesses.` });
+      setContributorName("");
+      setAccountScopeId("");
+      setLabel("");
+      await loadAll();
+      setStatusMsg({ type: "ok", text: `Saved OpenRouter credential in slot #${slotIndex} (AES-256-GCM encrypted).` });
     } catch (err) {
-      setStatusMsg({ type: "err", text: err instanceof Error ? err.message : "Failed to save AI settings" });
+      setStatusMsg({ type: "err", text: err instanceof Error ? err.message : "Failed to save credential" });
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   };
 
-  const handleRestoreDefault = async () => {
-    setSaving(true);
+  const handleRefreshModels = async () => {
+    setBusy(true);
     setStatusMsg(null);
     try {
-      await adminApi.restoreDefaultAiSettings();
-      setApiKey("");
-      setKeyHint({});
-      setDiscoveredModels([]);
-      await loadSettingsAndUsage();
-      setStatusMsg({ type: "ok", text: "Restored Cloudflare Workers AI default (@cf/zai-org/glm-4.7-flash)." });
+      const res = await adminApi.refreshOpenRouterModels(freeOnlyFilter);
+      await loadAll();
+      setStatusMsg({
+        type: "ok",
+        text: `Refreshed OpenRouter catalogue: ${res.totalDiscovered} discovered (${res.freeCount} verified free).`,
+      });
     } catch (err) {
-      setStatusMsg({ type: "err", text: err instanceof Error ? err.message : "Failed to restore default" });
+      setStatusMsg({ type: "err", text: err instanceof Error ? err.message : "Model refresh failed" });
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   };
+
+  const settings = orState?.settings;
+  const credentials = orState?.credentials || [];
+  const models = orState?.models || [];
+  const events = orState?.events || [];
+  const usageSummary = orState?.usageSummary;
+  const cfNeuronsUsed = orState?.governorReport?.account?.neuronsEst ?? 0;
+  const cfNeuronsCap = orState?.governorReport?.limits?.accountNeuronsPerDay ?? 9000;
+  const cfCallsToday = orState?.governorReport?.account?.aiCalls ?? 0;
+
+  const filteredModels = models.filter((m) => {
+    if (freeOnlyFilter && !m.isVerifiedFree) return false;
+    if (modelSearch.trim()) {
+      const q = modelSearch.toLowerCase();
+      return m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
+    }
+    return true;
+  });
+
+  if (loading && !orState) {
+    return <div className="p-6 text-sm text-slate-400">Loading Two-Source AI Routing Console...</div>;
+  }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h3 className="text-base font-semibold text-white flex items-center gap-2">
-          <Lightning size={18} className="text-amber-400" /> Platform AI Inference & Policy Controls
-        </h3>
-        <p className="text-xs text-slate-400 mt-1">
-          Configure the global AI provider across all 10 businesses or retain Cloudflare Workers AI as default.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-white flex items-center gap-2">
+            <Cpu size={22} className="text-indigo-400" /> Two-Source AI Routing Control
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">
+            Source 1: OpenRouter (6 contributor slots, strict free-only guard) → Source 2: Cloudflare{" "}
+            <code className="text-indigo-300">@cf/zai-org/glm-4.7-flash</code> → Deterministic fallback.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadAll()}
+          disabled={busy}
+          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 inline-flex items-center gap-1.5"
+        >
+          <ArrowsClockwise size={14} /> Refresh
+        </button>
       </div>
 
-      {/* Global AI Settings Card */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {statusMsg && (
+        <div
+          className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs border ${
+            statusMsg.type === "ok"
+              ? "bg-emerald-950/60 border-emerald-700 text-emerald-200"
+              : "bg-rose-950/60 border-rose-700 text-rose-200"
+          }`}
+        >
+          {statusMsg.type === "ok" ? <CheckCircle size={15} /> : <WarningCircle size={15} />}
+          <span>{statusMsg.text}</span>
+        </div>
+      )}
+
+      {/* PANEL A — AI SOURCE CONTROL */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h4 className="text-sm font-semibold text-white">Global AI Provider Settings</h4>
+            <h2 className="text-sm font-semibold text-white">Panel A — AI Source Control</h2>
             <p className="text-xs text-slate-400">
-              Active globally: <span className="font-mono text-emerald-400">{activeSummary.provider}</span> /{" "}
-              <span className="font-mono text-white">{activeSummary.model}</span>
+              Active Mode: <strong className="text-indigo-300">{settings?.routingMode || "automatic"}</strong> · OpenRouter:{" "}
+              <strong>{settings?.openrouterEnabled ? "Enabled" : "Disabled"}</strong> · Cloudflare GLM-4.7-Flash:{" "}
+              <strong>{settings?.cloudflareEnabled ? "Enabled" : "Disabled"}</strong>
             </p>
           </div>
-          {hasStoredKey && provider !== "cloudflare" && (
-            <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 font-mono">
-              Encrypted Key Stored (••••{keyLast4})
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <label className="block space-y-1">
-            <span className="text-xs text-slate-300 font-medium">Provider</span>
-            <select
-              value={provider}
-              onChange={(e) => handleProviderChange(e.target.value)}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void handleUpdateSettings(
+                  { openrouterEnabled: !settings?.openrouterEnabled },
+                  `OpenRouter ${settings?.openrouterEnabled ? "disabled" : "enabled"}.`,
+                )
+              }
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
+                settings?.openrouterEnabled
+                  ? "bg-emerald-600 text-white"
+                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+              }`}
             >
-              {(presets.length > 0
-                ? presets
-                : [{ id: "cloudflare", label: "Cloudflare Workers AI (Default)", baseUrl: "", defaultModel: "@cf/zai-org/glm-4.7-flash", supportsModelDiscovery: false, requiresApiKey: false }]
-              ).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {provider !== "cloudflare" && (
-            <label className="block space-y-1">
-              <span className="text-xs text-slate-300 font-medium">API Base URL (HTTPS)</span>
-              <input
-                type="url"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                readOnly={provider !== "custom"}
-                placeholder="https://api.example.com/v1"
-                className={`w-full rounded-xl border border-slate-700 px-3 py-2 text-xs font-mono text-white ${
-                  provider === "custom" ? "bg-slate-950" : "bg-slate-900/60 text-slate-300"
-                }`}
-              />
-            </label>
-          )}
+              OpenRouter: {settings?.openrouterEnabled ? "ON" : "OFF"}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void handleUpdateSettings(
+                  { routingMode: "cloudflare_only" },
+                  "Switched to Cloudflare-Only mode (@cf/zai-org/glm-4.7-flash).",
+                )
+              }
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
+                settings?.routingMode === "cloudflare_only"
+                  ? "bg-amber-600 text-white"
+                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+              }`}
+            >
+              Cloudflare-Only
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void handleUpdateSettings(
+                  { routingMode: "automatic" },
+                  "Restored Automatic two-source routing.",
+                )
+              }
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
+                settings?.routingMode === "automatic"
+                  ? "bg-indigo-600 text-white"
+                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+              }`}
+            >
+              Automatic Mode
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void handleUpdateSettings(
+                  { routingMode: "preferred_model" },
+                  "Switched to Preferred Model mode.",
+                )
+              }
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
+                settings?.routingMode === "preferred_model"
+                  ? "bg-indigo-600 text-white"
+                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+              }`}
+            >
+              Preferred Model Mode
+            </button>
+          </div>
         </div>
 
-        {provider !== "cloudflare" && (
-          <>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <label className="block space-y-1">
-                <span className="text-xs text-slate-300 font-medium">
-                  API Key {hasStoredKey ? "(leave blank to keep stored key)" : ""}
-                </span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={apiKey}
-                  onChange={(e) => handleApiKeyChange(e.target.value)}
-                  placeholder={hasStoredKey ? `Stored ••••${keyLast4}` : "Enter provider API key"}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white"
-                />
-              </label>
+        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300 pt-2 border-t border-slate-800">
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings?.freeOnly ?? true}
+              onChange={(e) =>
+                void handleUpdateSettings(
+                  { freeOnly: e.target.checked },
+                  `Strict Free-Only protection ${e.target.checked ? "enabled" : "disabled"}.`,
+                )
+              }
+            />
+            <span className="inline-flex items-center gap-1">
+              <ShieldCheck size={14} className="text-emerald-400" />
+              Strict Free-Only Protection (OPENROUTER_FREE_ONLY)
+            </span>
+          </label>
+          <span className="text-slate-500">
+            Endpoint locked to <code className="text-slate-300">https://openrouter.ai/api/v1</code>
+          </span>
+        </div>
+      </div>
 
-              <div className="space-y-1">
-                <span className="text-xs text-slate-300 font-medium">Model Identifier</span>
-                <div className="flex gap-2">
-                  {discoveredModels.length > 0 ? (
-                    <select
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white"
+      {/* PANEL B — OPENROUTER CREDENTIALS (6 CONTRIBUTOR SLOTS) */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div>
+          <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+            <Key size={16} className="text-indigo-400" /> Panel B — OpenRouter Credentials (6 Contributor Slots)
+          </h2>
+          <p className="text-xs text-slate-400">
+            Keys are AES-256-GCM encrypted in D1 and never returned in plaintext. Shared accounts share quota counters.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+          {[1, 2, 3, 4, 5, 6].map((slot) => {
+            const c = credentials.find((x) => x.slotIndex === slot);
+            return (
+              <div
+                key={slot}
+                className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-200">Slot #{slot}</span>
+                  {c ? (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                        c.healthStatus === "healthy"
+                          ? "bg-emerald-950 text-emerald-300"
+                          : c.authorizationStatus === "revoked"
+                            ? "bg-rose-950 text-rose-300"
+                            : "bg-slate-800 text-slate-300"
+                      }`}
                     >
-                      {!discoveredModels.includes(model) && model && (
-                        <option value={model}>{model}</option>
-                      )}
-                      {discoveredModels.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
+                      {c.healthStatus} ({c.authorizationStatus})
+                    </span>
                   ) : (
-                    <input
-                      type="text"
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="e.g. gpt-4o-mini or gemini-2.5-flash"
-                      className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white"
-                    />
+                    <span className="text-[10px] text-slate-500">Empty</span>
                   )}
+                </div>
+                {c ? (
+                  <>
+                    <div className="text-slate-300">
+                      <strong>{c.contributorName}</strong> · {c.label}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400">{c.maskedKey}</div>
+                    <div className="text-[11px] text-slate-400">
+                      Scope: {c.quotaScope} ({c.accountScopeId}) · Today: {c.observedRequestsToday} req /{" "}
+                      {c.observedTokensToday} tok
+                    </div>
+                    {c.cooldownUntil && (
+                      <div className="text-[11px] text-amber-300">Cooldown until {c.cooldownUntil}</div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void adminApi
+                            .updateOpenRouterCredential(c.id, { enabled: !c.enabled })
+                            .then(loadAll)
+                        }
+                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px]"
+                      >
+                        {c.enabled ? "Disable" : "Enable"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          const r = await adminApi.validateOpenRouterCredential(c.id).catch((e) => ({
+                            ok: false,
+                            message: String(e),
+                          }));
+                          await loadAll();
+                          setStatusMsg({ type: r.ok ? "ok" : "err", text: r.message });
+                          setBusy(false);
+                        }}
+                        className="px-2 py-1 rounded bg-indigo-900/70 hover:bg-indigo-800 text-[11px]"
+                      >
+                        Test
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void adminApi.revokeOpenRouterCredential(c.id).then(loadAll)}
+                        className="px-2 py-1 rounded bg-amber-900/60 hover:bg-amber-800 text-[11px] inline-flex items-center gap-1"
+                      >
+                        <Prohibit size={11} /> Revoke
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void adminApi.deleteOpenRouterCredential(c.id).then(loadAll)}
+                        className="px-2 py-1 rounded bg-rose-900/60 hover:bg-rose-800 text-[11px] inline-flex items-center gap-1"
+                      >
+                        <Trash size={11} /> Remove
+                      </button>
+                    </div>
+                  </>
+                ) : (
                   <button
                     type="button"
-                    onClick={handleFetchModels}
-                    disabled={discovering}
-                    className="rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs text-slate-200 flex items-center gap-1 disabled:opacity-50"
+                    onClick={() => setSlotIndex(slot)}
+                    className="w-full py-2 rounded border border-dashed border-slate-700 hover:border-indigo-500 text-slate-400 hover:text-indigo-300"
                   >
-                    <ArrowsClockwise size={14} className={discovering ? "animate-spin" : ""} />
-                    <span>Models</span>
+                    + Assign Slot #{slot}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <form onSubmit={handleAddCredential} className="grid grid-cols-1 md:grid-cols-5 gap-2 pt-3 border-t border-slate-800 text-xs">
+          <select
+            value={slotIndex}
+            onChange={(e) => setSlotIndex(Number(e.target.value))}
+            className="rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-2 text-white"
+          >
+            {[1, 2, 3, 4, 5, 6].map((s) => (
+              <option key={s} value={s}>
+                Slot #{s}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            placeholder="Contributor Name"
+            value={contributorName}
+            onChange={(e) => setContributorName(e.target.value)}
+            className="rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-2 text-white"
+          />
+          <input
+            type="text"
+            placeholder="Account Scope ID (e.g. acct_ali)"
+            value={accountScopeId}
+            onChange={(e) => setAccountScopeId(e.target.value)}
+            className="rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-2 text-white"
+          />
+          <input
+            type="text"
+            placeholder="Credential Label"
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            className="rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-2 text-white"
+          />
+          <input
+            type="password"
+            placeholder="OpenRouter API Key (sk-or-...)"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            className="rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-2 text-white"
+          />
+          <div className="md:col-span-5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-4 text-slate-300">
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={authorizedNow}
+                  onChange={(e) => setAuthorizedNow(e.target.checked)}
+                />
+                Owner authorized
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={sharedPermitted}
+                  onChange={(e) => setSharedPermitted(e.target.checked)}
+                />
+                Shared-account usage permitted
+              </label>
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium"
+            >
+              Add / Replace Credential
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* PANEL C — OPENROUTER MODEL REGISTRY */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-white">Panel C — OpenRouter Model Registry</h2>
+            <p className="text-xs text-slate-400">
+              Cached catalogue from <code className="text-slate-300">/api/v1/models</code>. Free-only mode requires verified zero prompt/completion pricing.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-slate-300 inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={freeOnlyFilter}
+                onChange={(e) => setFreeOnlyFilter(e.target.checked)}
+              />
+              Free only
+            </label>
+            <input
+              type="text"
+              placeholder="Search models..."
+              value={modelSearch}
+              onChange={(e) => setModelSearch(e.target.value)}
+              className="rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-white"
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleRefreshModels()}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs text-white font-medium"
+            >
+              Refresh Models
+            </button>
+          </div>
+        </div>
+
+        <div className="max-h-64 overflow-y-auto border border-slate-800 rounded-lg divide-y divide-slate-800/70">
+          {filteredModels.length === 0 ? (
+            <div className="p-4 text-xs text-slate-500">No models cached yet. Click Refresh Models to fetch from OpenRouter.</div>
+          ) : (
+            filteredModels.slice(0, 40).map((m) => (
+              <div key={m.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-medium text-slate-200">{m.name}</div>
+                  <div className="text-[11px] font-mono text-slate-400">
+                    {m.id} · ctx {m.contextLength.toLocaleString()} ·{" "}
+                    <span className={m.isVerifiedFree ? "text-emerald-400" : "text-amber-300"}>
+                      {m.isVerifiedFree ? "Verified Free" : "Paid"}
+                    </span>{" "}
+                    · {m.healthStatus}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleUpdateSettings(
+                        { preferredModelId: m.id, routingMode: "preferred_model" },
+                        `Preferred model set to ${m.id}`,
+                      )
+                    }
+                    className={`px-2 py-1 rounded text-[11px] ${
+                      settings?.preferredModelId === m.id
+                        ? "bg-indigo-600 text-white"
+                        : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                    }`}
+                  >
+                    {settings?.preferredModelId === m.id ? "Preferred" : "Set Preferred"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void adminApi.updateOpenRouterModel(m.id, { enabled: !m.enabled }).then(loadAll)
+                    }
+                    className={`px-2 py-1 rounded text-[11px] ${
+                      m.enabled ? "bg-emerald-700 text-white" : "bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {m.enabled ? "Enabled" : "Disabled"}
                   </button>
                 </div>
               </div>
-            </div>
-
-            {keyHint.unsupported && (
-              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                {keyHint.unsupported}
-              </div>
-            )}
-
-            {keyHint.suggested && keyHint.suggested !== provider && (
-              <div className="rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-200 flex items-center justify-between gap-2">
-                <span>
-                  Key prefix looks like <strong>{keyHint.suggested}</strong>. Confirm before switching provider?
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleProviderChange(keyHint.suggested!);
-                    setKeyHint({});
-                  }}
-                  className="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-2.5 py-1 text-xs font-medium text-white"
-                >
-                  Confirm {keyHint.suggested}
-                </button>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <label className="block space-y-1">
-                <span className="text-xs text-slate-400">Max Output Tokens</span>
-                <input
-                  type="number"
-                  min={50}
-                  max={4096}
-                  value={maxOutputTokens}
-                  onChange={(e) => setMaxOutputTokens(Number(e.target.value) || 220)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono text-white"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-xs text-slate-400">Timeout (ms)</span>
-                <input
-                  type="number"
-                  min={2000}
-                  max={30000}
-                  step={500}
-                  value={timeoutMs}
-                  onChange={(e) => setTimeoutMs(Number(e.target.value) || 12000)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono text-white"
-                />
-              </label>
-            </div>
-          </>
-        )}
-
-        {selectedPreset?.notes && (
-          <p className="text-xs text-slate-400">{selectedPreset.notes}</p>
-        )}
-
-        {statusMsg && (
-          <div
-            className={`rounded-xl border px-3 py-2 text-xs flex items-center gap-2 ${
-              statusMsg.type === "ok"
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                : "border-rose-500/40 bg-rose-500/10 text-rose-300"
-            }`}
-          >
-            {statusMsg.type === "ok" ? <CheckCircle size={15} /> : <WarningCircle size={15} />}
-            <span>{statusMsg.text}</span>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <button
-            type="button"
-            onClick={handleTestConnection}
-            disabled={testing || saving}
-            className="rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs font-medium text-slate-200 disabled:opacity-50"
-          >
-            {testing ? "Testing..." : "Test Connection"}
-          </button>
-          <button
-            type="button"
-            onClick={handleActivateGlobally}
-            disabled={saving || testing}
-            className="rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
-          >
-            {saving ? "Saving..." : "Activate Globally"}
-          </button>
-          <button
-            type="button"
-            onClick={handleRestoreDefault}
-            disabled={saving || testing}
-            className="rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-300 disabled:opacity-50"
-          >
-            Restore Cloudflare Default
-          </button>
+            ))
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-2">
-          <div className="text-xs text-slate-400 uppercase tracking-wider font-medium">
-            Active Global Model
-          </div>
-          <div className="text-base font-bold text-white font-mono">{activeSummary.model}</div>
-          <div className="text-xs text-emerald-400">
-            {activeSummary.provider === "cloudflare"
-              ? "Edge-accelerated via Workers AI"
-              : `External OpenAI-compatible (${activeSummary.provider})`}
+      {/* PANEL D — USAGE & HEALTH */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="text-xs text-slate-400">OpenRouter Today (Est.)</div>
+          <div className="text-xl font-bold text-white mt-1">{usageSummary?.openrouterRequestsToday ?? 0} req</div>
+          <div className="text-[11px] text-slate-400">{usageSummary?.openrouterTokensToday ?? 0} tokens</div>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="text-xs text-slate-400">Cloudflare GLM-4.7-Flash</div>
+          <div className="text-xl font-bold text-white mt-1">{cfCallsToday} req</div>
+          <div className="text-[11px] text-slate-400">
+            {cfNeuronsUsed} / {cfNeuronsCap} neurons ({Math.max(0, cfNeuronsCap - cfNeuronsUsed)} left)
           </div>
         </div>
-
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-2">
-          <div className="text-xs text-slate-400 uppercase tracking-wider font-medium">
-            Fairness Concurrency Cap
-          </div>
-          <div className="text-base font-bold text-amber-400">5 Max Concurrency / Biz</div>
-          <div className="text-xs text-slate-400">
-            Prevents any single business from monopolizing tokens
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="text-xs text-slate-400">Active Businesses</div>
+          <div className="text-xl font-bold text-white mt-1">{businesses.length}</div>
+          <div className="text-[11px] text-slate-400">
+            Total AI calls: {Object.values(usageMap).reduce((s, x) => s + x.calls, 0)}
           </div>
         </div>
-
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-2">
-          <div className="text-xs text-slate-400 uppercase tracking-wider font-medium">
-            Inference Timeout & Fallback
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="text-xs text-slate-400 flex items-center gap-1">
+            <Lightning size={13} className="text-emerald-400" /> Estimated Spend
           </div>
-          <div className="text-base font-bold text-purple-400">{timeoutMs.toLocaleString()} ms</div>
-          <div className="text-xs text-slate-400">Automatic consultative engine failover</div>
+          <div className="text-xl font-bold text-emerald-400 mt-1">
+            ${(usageSummary?.estimatedExpenditureUsd ?? 0).toFixed(2)}
+          </div>
+          <div className="text-[11px] text-slate-400">Free-only policy enforced</div>
         </div>
       </div>
 
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 space-y-4">
-        <h4 className="text-sm font-semibold text-white flex items-center gap-2">
-          <Cpu size={16} className="text-indigo-400" /> Per-Business Inference Allocation Table
-        </h4>
-        <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/60">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-slate-800 bg-slate-900/60 text-slate-400 font-medium">
-                <th className="px-4 py-3">Business</th>
-                <th className="px-4 py-3">Assigned Model</th>
-                <th className="px-4 py-3">Concurrency Limit</th>
-                <th className="px-4 py-3">Live Calls / Errors</th>
-                <th className="px-4 py-3">Fallback Engine</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {businesses.map((b) => {
-                const stats = usageMap[b.id] || { calls: 0, errors: 0 };
-                return (
-                  <tr key={b.id} className="hover:bg-slate-900/40">
-                    <td className="px-4 py-3 font-semibold text-white">{b.name}</td>
-                    <td className="px-4 py-3 font-mono text-slate-300">{activeSummary.model}</td>
-                    <td className="px-4 py-3 font-mono text-amber-400">5 concurrent</td>
-                    <td className="px-4 py-3 font-mono text-slate-300">
-                      <span className="text-cyan-400">{stats.calls}</span> calls /{" "}
-                      <span className={stats.errors > 0 ? "text-rose-400" : "text-slate-400"}>{stats.errors}</span> err
-                    </td>
-                    <td className="px-4 py-3 text-emerald-400 flex items-center gap-1">
-                      <ShieldCheck size={14} /> Consultative Engine Active
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      {/* PANEL E — ROUTING EVENTS */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
+        <h2 className="text-sm font-semibold text-white">Panel E — Recent Routing Events (Bounded)</h2>
+        <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/70 text-xs">
+          {events.length === 0 ? (
+            <div className="py-3 text-slate-500">No routing events recorded yet.</div>
+          ) : (
+            events.map((ev) => (
+              <div key={ev.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-semibold text-indigo-300">{ev.sourceSelected}</span> ·{" "}
+                  <span className="text-slate-200">{ev.modelId || "-"}</span> ·{" "}
+                  <span className="text-slate-400">{ev.outcome}</span>
+                  {ev.credentialLabel ? <span className="text-slate-500"> ({ev.credentialLabel})</span> : null}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {ev.latencyMs}ms · {ev.createdAt.slice(0, 19).replace("T", " ")}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

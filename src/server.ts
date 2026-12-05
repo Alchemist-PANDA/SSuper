@@ -20,6 +20,7 @@ import {
   validateProviderBaseUrl,
   type AIProviderPresetId,
 } from "./ai_provider";
+import { OpenRouterRouterService } from "./openrouter_router";
 import { detectBuyingIntent } from "./config/salesRulebook";
 import { generateConsultativeSalesResponse } from "./consultative_engine";
 import { SalesAutomationService } from "./automation";
@@ -2036,6 +2037,115 @@ export default {
           target: "cloudflare:@cf/zai-org/glm-4.7-flash",
         }).catch(() => {});
         return Response.json({ settings }, { headers: corsHeaders });
+      }
+
+      // ==========================================
+      // TWO-SOURCE AI ROUTING (OPENROUTER + CLOUDFLARE GLM-4.7-FLASH)
+      // ==========================================
+      if (url.pathname === "/api/admin/openrouter/state" && request.method === "GET") {
+        const orSvc = new OpenRouterRouterService(env.DB);
+        const governor = new ResourceGovernor(env.DB);
+        const businesses = await registry.listBusinesses();
+        const [settings, credentials, models, usageSummary, events, governorReport] = await Promise.all([
+          orSvc.getSettings(),
+          orSvc.listCredentials(),
+          orSvc.listModels(),
+          orSvc.getUsageAndHealthSummary(),
+          orSvc.listRecentEvents(30),
+          governor.getReport(Math.max(1, businesses.length)),
+        ]);
+        return Response.json(
+          { settings, credentials, models, usageSummary, events, governorReport },
+          { headers: corsHeaders },
+        );
+      }
+
+      if (url.pathname === "/api/admin/openrouter/settings" && request.method === "PUT") {
+        const actor = request.headers.get("Cf-Access-Authenticated-User-Email") || "admin";
+        const body = (await request.json()) as Record<string, unknown>;
+        const orSvc = new OpenRouterRouterService(env.DB);
+        const settings = await orSvc.updateSettings(body, actor);
+        return Response.json({ settings }, { headers: corsHeaders });
+      }
+
+      if (url.pathname === "/api/admin/openrouter/credentials" && request.method === "POST") {
+        try {
+          const body = (await request.json()) as {
+            slotIndex?: number;
+            contributorName: string;
+            ownerId?: string;
+            accountScopeId: string;
+            organizationId?: string;
+            label: string;
+            apiKey: string;
+            authorizationStatus?: "pending_authorization" | "authorized" | "revoked" | "invalid";
+            sharedUsagePermitted?: boolean;
+            enabled?: boolean;
+            freeOnly?: boolean;
+            approvedModels?: string[];
+            quotaScope?: "credential" | "account" | "organization" | "application";
+          };
+          const encSecret = env.SESSION_SECRET || env.ADMIN_API_TOKEN || "";
+          const orSvc = new OpenRouterRouterService(env.DB);
+          const credential = await orSvc.addOrReplaceCredential(body, encSecret);
+          return Response.json({ credential }, { status: 201, headers: corsHeaders });
+        } catch (err) {
+          return Response.json(
+            { error: err instanceof Error ? err.message : "Failed to save credential" },
+            { status: 400, headers: corsHeaders },
+          );
+        }
+      }
+
+      if (url.pathname.startsWith("/api/admin/openrouter/credentials/")) {
+        const parts = url.pathname.split("/").filter(Boolean);
+        const credId = decodeURIComponent(parts[4] || "");
+        const subAction = parts[5] || "";
+        const orSvc = new OpenRouterRouterService(env.DB);
+        const encSecret = env.SESSION_SECRET || env.ADMIN_API_TOKEN || "";
+
+        if (!subAction && request.method === "PATCH") {
+          const body = (await request.json()) as Record<string, unknown>;
+          const credential = await orSvc.updateCredentialMeta(credId, body);
+          if (!credential) return Response.json({ error: "Not found" }, { status: 404, headers: corsHeaders });
+          return Response.json({ credential }, { headers: corsHeaders });
+        }
+        if (subAction === "validate" && request.method === "POST") {
+          const result = await orSvc.validateCredential(credId, encSecret);
+          return Response.json(result, { status: result.ok ? 200 : 400, headers: corsHeaders });
+        }
+        if (subAction === "revoke" && request.method === "POST") {
+          const credential = await orSvc.revokeCredential(credId);
+          if (!credential) return Response.json({ error: "Not found" }, { status: 404, headers: corsHeaders });
+          return Response.json({ credential }, { headers: corsHeaders });
+        }
+        if (!subAction && request.method === "DELETE") {
+          await orSvc.deleteCredential(credId);
+          return Response.json({ ok: true }, { headers: corsHeaders });
+        }
+      }
+
+      if (url.pathname === "/api/admin/openrouter/models/refresh" && request.method === "POST") {
+        try {
+          const body = (await request.json().catch(() => ({}))) as { freeOnly?: boolean };
+          const orSvc = new OpenRouterRouterService(env.DB);
+          const res = await orSvc.refreshModels({ freeOnlyFilter: body.freeOnly });
+          return Response.json(res, { headers: corsHeaders });
+        } catch (err) {
+          return Response.json(
+            { error: err instanceof Error ? err.message : "Model refresh failed" },
+            { status: 502, headers: corsHeaders },
+          );
+        }
+      }
+
+      if (url.pathname.startsWith("/api/admin/openrouter/models/") && request.method === "PATCH") {
+        const modelId = decodeURIComponent(url.pathname.slice("/api/admin/openrouter/models/".length));
+        const body = (await request.json()) as Record<string, unknown>;
+        const orSvc = new OpenRouterRouterService(env.DB);
+        const model = await orSvc.updateModelConfig(modelId, body);
+        if (!model) return Response.json({ error: "Model not found" }, { status: 404, headers: corsHeaders });
+        return Response.json({ model }, { headers: corsHeaders });
       }
 
       if (url.pathname === "/api/admin/ai-usage" && request.method === "GET") {

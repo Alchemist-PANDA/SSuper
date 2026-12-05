@@ -411,4 +411,149 @@ export const adminApi = {
       body: JSON.stringify(input),
     });
   },
+
+  getOpenRouterState(): Promise<{
+    settings: {
+      openrouterEnabled: boolean;
+      cloudflareEnabled: boolean;
+      routingMode: "automatic" | "preferred_model" | "cloudflare_only";
+      freeOnly: boolean;
+      preferredModelId: string;
+      preferredModelsByTask: Record<string, string>;
+      maxAttempts: number;
+      totalDeadlineMs: number;
+      updatedAt: string;
+      updatedBy: string;
+    };
+    credentials: Array<{
+      id: string;
+      slotIndex: number;
+      contributorName: string;
+      ownerId: string;
+      accountScopeId: string;
+      organizationId: string;
+      label: string;
+      maskedKey: string;
+      authorizationStatus: "pending_authorization" | "authorized" | "revoked" | "invalid";
+      sharedUsagePermitted: boolean;
+      enabled: boolean;
+      freeOnly: boolean;
+      approvedModels: string[];
+      quotaScope: string;
+      healthStatus: string;
+      cooldownUntil: string | null;
+      lastValidatedAt: string | null;
+      observedRequestsToday: number;
+      observedTokensToday: number;
+      confirmedLimitRemaining: number | null;
+    }>;
+    models: Array<{
+      id: string;
+      name: string;
+      contextLength: number;
+      supportsTools: boolean;
+      supportsStructured: boolean;
+      isVerifiedFree: boolean;
+      discoveryStatus: string;
+      healthStatus: string;
+      enabled: boolean;
+      priority: number;
+      avgLatencyMs: number;
+      successCount: number;
+      failureCount: number;
+    }>;
+    usageSummary: {
+      todayUtc: string;
+      openrouterRequestsToday: number;
+      openrouterTokensToday: number;
+      estimatedExpenditureUsd: number;
+      unknownExpenditureCount: number;
+    };
+    events: Array<{
+      id: string;
+      businessId: string;
+      taskCategory: string;
+      sourceSelected: string;
+      modelId: string;
+      credentialLabel: string;
+      outcome: string;
+      httpStatus: number | null;
+      latencyMs: number;
+      detail: string;
+      createdAt: string;
+    }>;
+    governorReport?: {
+      account?: { neuronsEst?: number; aiCalls?: number };
+      limits?: { accountNeuronsPerDay?: number };
+    };
+  }> {
+    return adminFetch("/api/admin/openrouter/state");
+  },
+
+  updateOpenRouterSettings(patch: Record<string, unknown>): Promise<{ settings: Record<string, unknown> }> {
+    return adminFetch("/api/admin/openrouter/settings", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    });
+  },
+
+  addOpenRouterCredential(input: {
+    slotIndex?: number;
+    contributorName: string;
+    accountScopeId: string;
+    organizationId?: string;
+    label: string;
+    apiKey: string;
+    authorizationStatus?: "pending_authorization" | "authorized";
+    sharedUsagePermitted?: boolean;
+    enabled?: boolean;
+    freeOnly?: boolean;
+    quotaScope?: "credential" | "account" | "organization" | "application";
+  }): Promise<{ credential: Record<string, unknown> }> {
+    return adminFetch("/api/admin/openrouter/credentials", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateOpenRouterCredential(id: string, patch: Record<string, unknown>): Promise<{ credential: Record<string, unknown> }> {
+    return adminFetch(`/api/admin/openrouter/credentials/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+
+  validateOpenRouterCredential(id: string): Promise<{ ok: boolean; status: number; message: string }> {
+    return adminFetch(`/api/admin/openrouter/credentials/${encodeURIComponent(id)}/validate`, {
+      method: "POST",
+      body: "{}",
+    });
+  },
+
+  revokeOpenRouterCredential(id: string): Promise<{ credential: Record<string, unknown> }> {
+    return adminFetch(`/api/admin/openrouter/credentials/${encodeURIComponent(id)}/revoke`, {
+      method: "POST",
+      body: "{}",
+    });
+  },
+
+  deleteOpenRouterCredential(id: string): Promise<{ ok: boolean }> {
+    return adminFetch(`/api/admin/openrouter/credentials/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  refreshOpenRouterModels(freeOnly = false): Promise<{ totalDiscovered: number; freeCount: number }> {
+    return adminFetch("/api/admin/openrouter/models/refresh", {
+      method: "POST",
+      body: JSON.stringify({ freeOnly }),
+    });
+  },
+
+  updateOpenRouterModel(id: string, patch: Record<string, unknown>): Promise<{ model: Record<string, unknown> }> {
+    return adminFetch(`/api/admin/openrouter/models/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
 };
