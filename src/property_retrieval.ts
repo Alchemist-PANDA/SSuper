@@ -100,6 +100,8 @@ export interface ChatMediaAttachment {
   hasMorePhotos?: boolean;
   mediaId?: string;
   url?: string;
+  thumbnailUrl?: string;
+  fileSize?: number;
   mimeType?: string;
   filename?: string;
   caption?: string;
@@ -1281,6 +1283,8 @@ export async function retrievePropertyResponse(params: {
             propertyName: prop.name,
             mediaId: v.id,
             url: buildMediaServingUrl(params.businessId, v),
+            thumbnailUrl: v.thumbnailUrl || undefined,
+            fileSize: v.fileSize,
             mimeType: v.mimeType,
             filename: v.filename,
             caption: v.caption || `${prop.name} Video Tour`,
@@ -1304,6 +1308,7 @@ export async function retrievePropertyResponse(params: {
             propertyName: prop.name,
             mediaId: fp.id,
             url: buildMediaServingUrl(params.businessId, fp),
+            fileSize: fp.fileSize,
             mimeType: fp.mimeType,
             filename: fp.filename,
             caption: fp.caption || `${prop.name} Floor Plan`,
@@ -1325,6 +1330,7 @@ export async function retrievePropertyResponse(params: {
             propertyName: prop.name,
             mediaId: b.id,
             url: buildMediaServingUrl(params.businessId, b),
+            fileSize: b.fileSize,
             mimeType: b.mimeType,
             filename: b.filename,
             caption: b.caption || `${prop.name} Brochure`,

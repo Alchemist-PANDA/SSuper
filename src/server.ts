@@ -2615,6 +2615,15 @@ export default {
           headers: corsHeaders,
         });
       }
+      const wantsPoster = url.searchParams.get("poster") === "1" && media.mediaType === "video";
+      if (wantsPoster) {
+        return serveR2MediaWithRange(env.PROPERTY_MEDIA_BUCKET, `${media.r2ObjectKey}.poster.webp`, request, {
+          mimeType: "image/webp",
+          filename: `${media.filename}.poster.webp`,
+          isCustomerVisible: true,
+          corsHeaders,
+        });
+      }
       return serveR2MediaWithRange(env.PROPERTY_MEDIA_BUCKET, media.r2ObjectKey, request, {
         mimeType: media.mimeType,
         filename: media.filename,

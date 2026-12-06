@@ -91,6 +91,63 @@ function isVideoFile(file: File): boolean {
   return file.type.startsWith("video/") || /\.(mp4|webm)$/i.test(file.name);
 }
 
+async function extractVideoPosterBlob(file: File): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    const objUrl = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    const cleanup = () => {
+      URL.revokeObjectURL(objUrl);
+      video.removeAttribute("src");
+      video.load();
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve(null);
+    }, 5000);
+    video.onloadedmetadata = () => {
+      const targetTime = Number.isFinite(video.duration) && video.duration > 0 ? Math.min(1, video.duration * 0.15) : 0.1;
+      video.currentTime = targetTime;
+    };
+    video.onseeked = () => {
+      window.clearTimeout(timer);
+      try {
+        const w = Math.min(720, video.videoWidth || 640);
+        const h = Math.max(1, Math.round((w / (video.videoWidth || 16)) * (video.videoHeight || 9)));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          cleanup();
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(video, 0, 0, w, h);
+        canvas.toBlob(
+          (blob) => {
+            cleanup();
+            resolve(blob);
+          },
+          "image/webp",
+          0.78,
+        );
+      } catch {
+        cleanup();
+        resolve(null);
+      }
+    };
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      cleanup();
+      resolve(null);
+    };
+    video.src = objUrl;
+  });
+}
+
 function isPdfFile(file: File): boolean {
   return file.type === "application/pdf" || /\.pdf$/i.test(file.name);
 }
@@ -552,6 +609,12 @@ export function CrmProperties() {
         fd.append("file", fileToUpload);
         fd.append("clientUploadId", item.id);
         if (combinedTags.length > 0) fd.append("tags", combinedTags.join(","));
+        if (isVideoFile(fileToUpload)) {
+          const posterBlob = await extractVideoPosterBlob(fileToUpload).catch(() => null);
+          if (posterBlob) {
+            fd.append("poster", posterBlob, "poster.webp");
+          }
+        }
 
         await new Promise<void>((resolve, reject) => {
           const xhr = new XMLHttpRequest();

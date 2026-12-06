@@ -943,6 +943,32 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
         ? parsedTags
         : suggestMediaTags(validation.sanitizedFilename, caption, validation.normalizedKind);
 
+    let thumbnailUrl: string | undefined;
+    const posterFile = formData.get("poster");
+    if (
+      validation.normalizedKind === "video" &&
+      posterFile &&
+      typeof posterFile === "object" &&
+      "arrayBuffer" in posterFile &&
+      posterFile.size > 0 &&
+      posterFile.size <= 512 * 1024
+    ) {
+      try {
+        const posterBytes = new Uint8Array(await (posterFile as File).arrayBuffer());
+        const posterResv = await governor.reserveMediaStorage(targetBiz, posterBytes.byteLength, 1);
+        if (posterResv.allowed) {
+          await ctx.mediaBucket.put(`${objectKey}.poster.webp`, posterBytes, {
+            httpMetadata: { contentType: "image/webp" },
+            customMetadata: { businessId: targetBiz, propertyId, mediaId, role: "video_poster" },
+          });
+          await governor.commitMediaStorage(targetBiz, posterBytes.byteLength, posterBytes.byteLength);
+          thumbnailUrl = `/api/b/${encodeURIComponent(targetBiz)}/media/${encodeURIComponent(mediaId)}?poster=1`;
+        }
+      } catch {
+        // Non-fatal: existing videos without posters continue working
+      }
+    }
+
     try {
       const media = await propSvc.addMediaRecord({
         id: mediaId,
@@ -956,6 +982,7 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
         tags: finalTags,
         mimeType: resolvedMime,
         fileSize: bytes.byteLength,
+        thumbnailUrl,
         isCustomerVisible,
       });
 

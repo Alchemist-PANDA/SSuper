@@ -3,6 +3,13 @@ import type { BusinessConfig } from "./config/businessConfig";
 import { resolveTenantAliasFromPath, resolveTenantSessionEndpoint } from "./runtimeConfig";
 import type { ChatMediaAttachment } from "./property_retrieval";
 import {
+  ChatImageAlbum,
+  ChatVideoBubble,
+  ChatDocumentBubble,
+  ChatMediaViewer,
+  type ViewerPayload,
+} from "./chat/WhatsAppMedia";
+import {
   ArrowClockwise,
   Check,
   Info,
@@ -426,7 +433,7 @@ function SalesChatScreen({
   const [inputValue, setInputValue] = useState("");
   const [persistedWelcome, setPersistedWelcome] = useState<string | null>(null);
   const [showPrivacy, setShowPrivacy] = useState(false);
-  const [lightboxImage, setLightboxImage] = useState<{ url: string; caption?: string } | null>(null);
+  const [viewerPayload, setViewerPayload] = useState<ViewerPayload | null>(null);
 
   // Voice message state
   const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing" | "error">(
@@ -830,7 +837,7 @@ function SalesChatScreen({
                 onQuickPrompt={(prompt) => {
                   if (!busy) sendMessage({ text: prompt });
                 }}
-                onPreviewImage={(img) => setLightboxImage(img)}
+                onOpenViewer={(payload) => setViewerPayload(payload)}
               />
             );
           })}
@@ -979,44 +986,8 @@ function SalesChatScreen({
           </dialog>
         </div>
       )}
-      {lightboxImage && (
-        <div
-          className="xanders-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setLightboxImage(null)}
-          style={{ zIndex: 1000, background: "rgba(2, 6, 23, 0.88)", padding: "16px" }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              maxWidth: "92vw",
-              maxHeight: "90vh",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: "10px",
-            }}
-          >
-            <img
-              src={lightboxImage.url}
-              alt={lightboxImage.caption || "Property preview"}
-              style={{ maxWidth: "100%", maxHeight: "80vh", borderRadius: "12px", objectFit: "contain" }}
-            />
-            {lightboxImage.caption && (
-              <div style={{ color: "#e2e8f0", fontSize: "13px", textAlign: "center" }}>
-                {lightboxImage.caption}
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => setLightboxImage(null)}
-              className="xanders-modal-done"
-            >
-              Close Preview
-            </button>
-          </div>
-        </div>
+      {viewerPayload && (
+        <ChatMediaViewer payload={viewerPayload} onClose={() => setViewerPayload(null)} />
       )}
     </div>
   );
@@ -1172,14 +1143,14 @@ function MessageBubble({
   attachments,
   bookingUrl,
   onQuickPrompt,
-  onPreviewImage,
+  onOpenViewer,
 }: {
   speaker: "user" | "assistant";
   text: string;
   attachments?: ChatMediaAttachment[];
   bookingUrl?: string;
   onQuickPrompt?: (prompt: string) => void;
-  onPreviewImage?: (img: { url: string; caption?: string }) => void;
+  onOpenViewer?: (payload: ViewerPayload) => void;
 }) {
   return (
     <div className={`xanders-message ${speaker === "user" ? "outgoing" : "incoming"}`}>
@@ -1210,7 +1181,13 @@ function MessageBubble({
                     {att.coverUrl && (
                       <button
                         type="button"
-                        onClick={() => onPreviewImage?.({ url: att.coverUrl!, caption: att.propertyName })}
+                        onClick={() =>
+                          onOpenViewer?.({
+                            items: [{ mediaId: att.propertyId, url: att.coverUrl!, caption: att.propertyName }],
+                            initialIndex: 0,
+                            propertyName: att.propertyName,
+                          })
+                        }
                         style={{
                           display: "block",
                           width: "100%",
@@ -1392,105 +1369,55 @@ function MessageBubble({
 
               if (att.type === "image_gallery" && att.items && att.items.length > 0) {
                 return (
-                  <div
+                  <ChatImageAlbum
                     key={`gal_${att.propertyId}_${i}`}
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))",
-                      gap: "6px",
-                    }}
-                  >
-                    {att.items.map((img) => (
-                      <button
-                        key={img.mediaId}
-                        type="button"
-                        onClick={() => onPreviewImage?.({ url: img.url, caption: img.caption })}
-                        style={{
-                          padding: 0,
-                          border: "1px solid rgba(148,163,184,0.25)",
-                          borderRadius: "8px",
-                          overflow: "hidden",
-                          background: "#020617",
-                          cursor: "pointer",
-                        }}
-                      >
-                        <img
-                          src={img.thumbnailUrl || img.url}
-                          alt={img.caption || att.propertyName}
-                          loading="lazy"
-                          style={{ width: "100%", height: "90px", objectFit: "cover", display: "block" }}
-                        />
-                      </button>
-                    ))}
-                  </div>
+                    items={att.items}
+                    propertyName={att.propertyName}
+                    onOpenViewer={(p) => onOpenViewer?.(p)}
+                  />
                 );
               }
 
               if (att.type === "video" && att.url) {
                 return (
-                  <div key={`vid_${att.mediaId || i}`} style={{ borderRadius: "10px", overflow: "hidden" }}>
-                    <video
-                      src={att.url}
-                      controls
-                      preload="metadata"
-                      playsInline
-                      style={{ width: "100%", maxHeight: "240px", borderRadius: "10px", background: "#000" }}
-                    />
-                    {att.caption && (
-                      <div style={{ fontSize: "11px", color: "#cbd5e1", marginTop: "4px" }}>
-                        {att.caption}
-                      </div>
-                    )}
-                  </div>
+                  <ChatVideoBubble
+                    key={`vid_${att.mediaId || i}`}
+                    url={att.url}
+                    posterUrl={att.thumbnailUrl}
+                    caption={att.caption}
+                    filename={att.filename}
+                    propertyName={att.propertyName}
+                  />
                 );
               }
 
               if ((att.type === "floor_plan" || att.type === "brochure" || att.type === "document") && att.url) {
                 const isImg = att.mimeType?.startsWith("image/");
                 return isImg ? (
-                  <button
+                  <ChatImageAlbum
                     key={`fp_${att.mediaId || i}`}
-                    type="button"
-                    onClick={() => onPreviewImage?.({ url: att.url!, caption: att.caption || att.filename })}
-                    style={{
-                      padding: 0,
-                      border: "1px solid rgba(148,163,184,0.25)",
-                      borderRadius: "8px",
-                      overflow: "hidden",
-                      cursor: "pointer",
-                      background: "#020617",
-                    }}
-                  >
-                    <img
-                      src={att.url}
-                      alt={att.caption || att.filename || "Floor plan"}
-                      loading="lazy"
-                      style={{ width: "100%", maxHeight: "200px", objectFit: "contain", display: "block" }}
-                    />
-                  </button>
+                    items={[
+                      {
+                        mediaId: att.mediaId || `fp_${i}`,
+                        url: att.url,
+                        caption: att.caption || att.filename,
+                        mimeType: att.mimeType,
+                      },
+                    ]}
+                    propertyName={att.propertyName}
+                    onOpenViewer={(p) => onOpenViewer?.(p)}
+                  />
                 ) : (
-                  <a
+                  <ChatDocumentBubble
                     key={`doc_${att.mediaId || i}`}
-                    href={att.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    download={att.filename}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      padding: "8px 10px",
-                      borderRadius: "8px",
-                      border: "1px solid rgba(148, 163, 184, 0.3)",
-                      background: "rgba(15, 23, 42, 0.5)",
-                      color: "#7dd3fc",
-                      fontSize: "12px",
-                      textDecoration: "none",
-                    }}
-                  >
-                    <span>📄 {att.caption || att.filename || "Download Document"}</span>
-                    <span style={{ fontSize: "11px", color: "#94a3b8" }}>Open / PDF</span>
-                  </a>
+                    url={att.url}
+                    filename={att.filename}
+                    caption={att.caption}
+                    mediaType={att.type}
+                    mimeType={att.mimeType}
+                    fileSize={att.fileSize}
+                    propertyName={att.propertyName}
+                  />
                 );
               }
               return null;
