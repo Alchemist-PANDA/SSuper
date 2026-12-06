@@ -1152,42 +1152,62 @@ function MessageBubble({
   onQuickPrompt?: (prompt: string) => void;
   onOpenViewer?: (payload: ViewerPayload) => void;
 }) {
+  const hasGalleryUrl = (url?: string | null) =>
+    Boolean(
+      url &&
+        attachments?.some(
+          (a) =>
+            a.type === "image_gallery" &&
+            Array.isArray(a.items) &&
+            a.items.some((item) => item.url === url || item.thumbnailUrl === url),
+        ),
+    );
+
+  const hasText = text.trim().length > 0;
+
   return (
     <div className={`xanders-message ${speaker === "user" ? "outgoing" : "incoming"}`}>
-      <div className="xanders-bubble">
-        {speaker === "assistant" ? (
-          <SafeMarkdown text={text} bookingUrl={bookingUrl} />
-        ) : (
+      {speaker === "user" ? (
+        <div className="xanders-bubble">
           <p style={{ margin: 0 }}>{text}</p>
-        )}
+        </div>
+      ) : (
+        <div className="xanders-message-stack">
+          {hasText && (
+            <div className="xanders-bubble">
+              <SafeMarkdown text={text} bookingUrl={bookingUrl} />
+            </div>
+          )}
 
-        {speaker === "assistant" && attachments && attachments.length > 0 && (
-          <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "10px" }}>
-            {attachments.map((att, i) => {
-              if (att.type === "property_card") {
-                return (
-                  <div
-                    key={`card_${att.propertyId}_${i}`}
-                    style={{
-                      border: "1px solid rgba(148, 163, 184, 0.3)",
-                      borderRadius: "14px",
-                      overflow: "hidden",
-                      background: "#0f172a",
-                      color: "#f8fafc",
-                      fontSize: "12px",
-                      boxShadow: "0 4px 16px rgba(2, 6, 23, 0.35)",
-                    }}
-                  >
-                    {att.coverUrl && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenViewer?.({
-                            items: [{ mediaId: att.propertyId, url: att.coverUrl!, caption: att.propertyName }],
-                            initialIndex: 0,
-                            propertyName: att.propertyName,
-                          })
-                        }
+          {attachments && attachments.length > 0 && (
+            <div className="xanders-media-stack">
+              {attachments.map((att, i) => {
+                if (att.type === "property_card") {
+                  const showHeroCover = Boolean(att.coverUrl) && !hasGalleryUrl(att.coverUrl);
+                  return (
+                    <div
+                      key={`card_${att.propertyId}_${i}`}
+                      style={{
+                        width: "min(480px, 100%)",
+                        border: "1px solid rgba(148, 163, 184, 0.3)",
+                        borderRadius: "14px",
+                        overflow: "hidden",
+                        background: "#0f172a",
+                        color: "#f8fafc",
+                        fontSize: "12px",
+                        boxShadow: "0 4px 16px rgba(2, 6, 23, 0.35)",
+                      }}
+                    >
+                      {showHeroCover && att.coverUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenViewer?.({
+                              items: [{ mediaId: att.propertyId, url: att.coverUrl!, caption: att.propertyName }],
+                              initialIndex: 0,
+                              propertyName: att.propertyName,
+                            })
+                          }
                         style={{
                           display: "block",
                           width: "100%",
@@ -1426,7 +1446,8 @@ function MessageBubble({
             })}
           </div>
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

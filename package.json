@@ -1,6 +1,6 @@
 {
   "name": "agent-starter",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "bin": {
     "ai10": "./bin/ai10.mjs"
@@ -48,6 +48,7 @@
     "streamdown": "^2.5.0",
     "web-auth-library": "^1.0.3",
     "workers-ai-provider": "^3.2.1",
+    "yet-another-react-lightbox": "^3.33.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {

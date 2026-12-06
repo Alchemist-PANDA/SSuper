@@ -1,18 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
+import Lightbox from "yet-another-react-lightbox";
+import Captions from "yet-another-react-lightbox/plugins/captions";
+import Counter from "yet-another-react-lightbox/plugins/counter";
+import Download from "yet-another-react-lightbox/plugins/download";
+import Fullscreen from "yet-another-react-lightbox/plugins/fullscreen";
+import Video from "yet-another-react-lightbox/plugins/video";
+import Zoom from "yet-another-react-lightbox/plugins/zoom";
+import "yet-another-react-lightbox/styles.css";
+import "yet-another-react-lightbox/plugins/captions.css";
+import "yet-another-react-lightbox/plugins/counter.css";
 import {
   Play,
   DownloadSimple,
   FilePdf,
   FileText,
   ArrowSquareOut,
-  X,
-  CaretLeft,
-  CaretRight,
-  MagnifyingGlassPlus,
-  MagnifyingGlassMinus,
   ArrowClockwise,
   WarningCircle,
 } from "@phosphor-icons/react";
+import { computeMediaGeometry, type MediaGeometryType } from "./mediaGeometry";
 
 export interface AlbumMediaItem {
   mediaId: string;
@@ -21,6 +27,9 @@ export interface AlbumMediaItem {
   caption?: string;
   tags?: string[];
   mimeType?: string;
+  width?: number;
+  height?: number;
+  durationSec?: number | null;
 }
 
 export interface ViewerPayload {
@@ -43,13 +52,68 @@ function formatDuration(sec?: number | null): string | null {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export function ChatMediaLoadingState({ aspect = "16 / 10", label }: { aspect?: string; label?: string }) {
+function useMediaContainerGeometry(opts: {
+  intrinsicWidth?: number | null;
+  intrinsicHeight?: number | null;
+  mediaType: MediaGeometryType;
+  grouped?: boolean;
+  maxHeight?: number;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [availableWidth, setAvailableWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? Math.max(240, window.innerWidth - 40) : 480,
+  );
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1024,
+  );
+
+  useEffect(() => {
+    const update = () => {
+      const vp = typeof window !== "undefined" ? window.innerWidth : 1024;
+      setViewportWidth(vp);
+      const parentWidth = containerRef.current?.parentElement?.clientWidth;
+      if (parentWidth && parentWidth > 0) {
+        setAvailableWidth(parentWidth);
+      } else {
+        setAvailableWidth(Math.max(240, vp - 40));
+      }
+    };
+    update();
+
+    const parent = containerRef.current?.parentElement;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && parent) {
+      ro = new ResizeObserver(() => update());
+      ro.observe(parent);
+    }
+    window.addEventListener("resize", update);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, []);
+
+  const geometry = computeMediaGeometry({
+    intrinsicWidth: opts.intrinsicWidth,
+    intrinsicHeight: opts.intrinsicHeight,
+    availableWidth,
+    viewportWidth,
+    mediaType: opts.mediaType,
+    grouped: opts.grouped,
+    maxHeight: opts.maxHeight,
+  });
+
+  return { containerRef, geometry, viewportWidth };
+}
+
+export function ChatMediaLoadingState({ aspect = "4 / 3", label }: { aspect?: string; label?: string }) {
   return (
     <div
       aria-busy="true"
       aria-label={label || "Loading media"}
       style={{
         width: "100%",
+        height: "100%",
         aspectRatio: aspect,
         background: "linear-gradient(110deg, #0f172a 8%, #1e293b 18%, #0f172a 33%)",
         backgroundSize: "200% 100%",
@@ -77,37 +141,90 @@ export function ChatImageBubble({
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(
+    item.width && item.height ? { w: item.width, h: item.height } : null,
+  );
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
+  const src = item.thumbnailUrl || item.url;
   const altText = item.caption || (propertyName ? `${propertyName} photograph` : "Property photograph");
+
+  const { containerRef, geometry } = useMediaContainerGeometry({
+    intrinsicWidth: naturalSize?.w ?? item.width,
+    intrinsicHeight: naturalSize?.h ?? item.height,
+    mediaType: "image",
+  });
+
+  // Reset state cleanly when source changes and handle already-cached images
+  useEffect(() => {
+    setFailed(false);
+    const el = imgRef.current;
+    if (el && el.complete) {
+      if (el.naturalWidth > 0) {
+        setNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
+        setLoaded(true);
+        return;
+      }
+    }
+    setLoaded(false);
+
+    const timer = window.setTimeout(() => {
+      const current = imgRef.current;
+      if (current && current.complete && current.naturalWidth > 0) {
+        setNaturalSize({ w: current.naturalWidth, h: current.naturalHeight });
+        setLoaded(true);
+      } else if (!current || !current.complete || current.naturalWidth === 0) {
+        setFailed(true);
+      }
+    }, 8000);
+
+    return () => window.clearTimeout(timer);
+  }, [src, retryKey]);
 
   return (
     <div
+      ref={containerRef}
+      className="wa-media-bubble wa-image-bubble"
       style={{
-        width: "fit-content",
-        maxWidth: "min(420px, 84vw)",
-        borderRadius: "12px",
+        width: `${geometry.width}px`,
+        maxWidth: "100%",
+        borderRadius: "14px",
         overflow: "hidden",
         background: "#0f172a",
-        border: "1px solid rgba(148, 163, 184, 0.2)",
-        boxShadow: "0 2px 10px rgba(2, 6, 23, 0.24)",
+        border: "1px solid rgba(148, 163, 184, 0.24)",
+        boxShadow: "0 4px 16px rgba(2, 6, 23, 0.28)",
       }}
     >
-      <div style={{ position: "relative", background: "#020617" }}>
-        {!loaded && !failed && <ChatMediaLoadingState aspect="4 / 3" label="Loading image..." />}
+      <div
+        style={{
+          position: "relative",
+          width: "100%",
+          height: `${geometry.height}px`,
+          background: "#020617",
+          overflow: "hidden",
+        }}
+      >
+        {!loaded && !failed && (
+          <div style={{ position: "absolute", inset: 0, zIndex: 1 }}>
+            <ChatMediaLoadingState aspect={`${geometry.width} / ${geometry.height}`} label="Loading image..." />
+          </div>
+        )}
         {failed ? (
           <div
             style={{
+              height: "100%",
               padding: "24px 16px",
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
+              justifyContent: "center",
               gap: "8px",
               color: "#cbd5e1",
               fontSize: "12px",
               textAlign: "center",
             }}
           >
-            <WarningCircle size={22} className="text-amber-400" />
+            <WarningCircle size={24} className="text-amber-400" />
             <span>Image unavailable</span>
             <button
               type="button"
@@ -120,16 +237,16 @@ export function ChatImageBubble({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "4px",
-                padding: "4px 10px",
+                padding: "5px 12px",
                 borderRadius: "999px",
                 border: "1px solid rgba(148,163,184,0.35)",
-                background: "rgba(30,41,59,0.8)",
+                background: "rgba(30,41,59,0.85)",
                 color: "#f8fafc",
-                fontSize: "11px",
+                fontSize: "12px",
                 cursor: "pointer",
               }}
             >
-              <ArrowClockwise size={13} /> Retry
+              <ArrowClockwise size={14} /> Retry
             </button>
           </div>
         ) : (
@@ -140,6 +257,7 @@ export function ChatImageBubble({
             style={{
               display: "block",
               width: "100%",
+              height: "100%",
               padding: 0,
               border: "none",
               background: "transparent",
@@ -147,18 +265,27 @@ export function ChatImageBubble({
             }}
           >
             <img
+              ref={imgRef}
               key={retryKey}
-              src={item.thumbnailUrl || item.url}
+              src={src}
               alt={altText}
-              loading="lazy"
-              onLoad={() => setLoaded(true)}
+              loading="eager"
+              decoding="async"
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+                }
+                setLoaded(true);
+              }}
               onError={() => setFailed(true)}
               style={{
                 width: "100%",
-                height: "auto",
-                maxHeight: "440px",
-                objectFit: "contain",
-                display: loaded ? "block" : "none",
+                height: "100%",
+                objectFit: "cover",
+                display: "block",
+                opacity: loaded ? 1 : 0,
+                transition: "opacity 160ms ease-out",
                 background: "#020617",
               }}
             />
@@ -173,12 +300,12 @@ export function ChatImageBubble({
             title="Download image"
             style={{
               position: "absolute",
-              top: "8px",
-              right: "8px",
-              width: "30px",
-              height: "30px",
+              top: "10px",
+              right: "10px",
+              width: "32px",
+              height: "32px",
               borderRadius: "999px",
-              background: "rgba(2, 6, 23, 0.65)",
+              background: "rgba(2, 6, 23, 0.68)",
               color: "#f8fafc",
               display: "flex",
               alignItems: "center",
@@ -187,7 +314,7 @@ export function ChatImageBubble({
               backdropFilter: "blur(4px)",
             }}
           >
-            <DownloadSimple size={15} />
+            <DownloadSimple size={16} />
           </a>
         )}
       </div>
@@ -195,7 +322,7 @@ export function ChatImageBubble({
       {(item.caption || propertyName) && (
         <div
           style={{
-            padding: "7px 10px",
+            padding: "8px 12px",
             fontSize: "12px",
             color: "#e2e8f0",
             display: "flex",
@@ -208,7 +335,7 @@ export function ChatImageBubble({
             {item.caption || propertyName}
           </span>
           {item.caption && propertyName && item.caption !== propertyName && (
-            <span style={{ fontSize: "10px", color: "#94a3b8", flexShrink: 0 }}>{propertyName}</span>
+            <span style={{ fontSize: "11px", color: "#94a3b8", flexShrink: 0 }}>{propertyName}</span>
           )}
         </div>
       )}
@@ -229,36 +356,66 @@ export function ChatImageAlbum({
 }) {
   if (items.length === 0) return null;
   if (items.length === 1) {
-    return <ChatImageBubble item={items[0]} propertyName={showPropertyLabel ? propertyName : undefined} onOpenViewer={onOpenViewer} />;
+    return (
+      <ChatImageBubble
+        item={items[0]}
+        propertyName={showPropertyLabel ? propertyName : undefined}
+        onOpenViewer={onOpenViewer}
+      />
+    );
   }
+
+  const { containerRef, geometry, viewportWidth } = useMediaContainerGeometry({
+    intrinsicWidth: 1600,
+    intrinsicHeight: 1200,
+    mediaType: "album",
+    grouped: true,
+  });
 
   const visible = items.slice(0, 4);
   const extraCount = items.length - 4;
   const count = visible.length;
+  const isMobile = viewportWidth < 768;
+
+  const twoColHeight = isMobile ? Math.round(geometry.width * 0.62) : Math.round(geometry.width * 0.56);
+  const threeRowHeight = isMobile ? Math.round(geometry.width * 0.42) : Math.round(geometry.width * 0.39);
+  const fourRowHeight = isMobile ? Math.round(geometry.width * 0.44) : Math.round(geometry.width * 0.42);
 
   const gridStyle: React.CSSProperties =
     count === 2
-      ? { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "3px" }
+      ? { display: "grid", gridTemplateColumns: "1fr 1fr", gridTemplateRows: `${twoColHeight}px`, gap: "3px" }
       : count === 3
-        ? { display: "grid", gridTemplateColumns: "1.35fr 1fr", gridTemplateRows: "136px 136px", gap: "3px" }
-        : { display: "grid", gridTemplateColumns: "1fr 1fr", gridTemplateRows: "148px 148px", gap: "3px" };
+        ? {
+            display: "grid",
+            gridTemplateColumns: "1.35fr 1fr",
+            gridTemplateRows: `${threeRowHeight}px ${threeRowHeight}px`,
+            gap: "3px",
+          }
+        : {
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gridTemplateRows: `${fourRowHeight}px ${fourRowHeight}px`,
+            gap: "3px",
+          };
 
   return (
     <div
+      ref={containerRef}
+      className="wa-media-bubble wa-album-bubble"
       style={{
-        width: "min(400px, 84vw)",
-        borderRadius: "12px",
+        width: `${geometry.width}px`,
+        maxWidth: "100%",
+        borderRadius: "14px",
         overflow: "hidden",
         background: "#0f172a",
-        border: "1px solid rgba(148, 163, 184, 0.2)",
-        boxShadow: "0 2px 10px rgba(2, 6, 23, 0.24)",
+        border: "1px solid rgba(148, 163, 184, 0.24)",
+        boxShadow: "0 4px 16px rgba(2, 6, 23, 0.28)",
       }}
     >
       <div style={gridStyle}>
         {visible.map((img, idx) => {
           const isThreeHero = count === 3 && idx === 0;
           const showOverlay = idx === 3 && extraCount > 0;
-          const tileHeight = count === 2 ? "210px" : "100%";
 
           return (
             <button
@@ -278,14 +435,15 @@ export function ChatImageAlbum({
                 cursor: "pointer",
                 overflow: "hidden",
                 gridRow: isThreeHero ? "span 2" : undefined,
-                height: tileHeight,
+                height: "100%",
                 width: "100%",
               }}
             >
               <img
                 src={img.thumbnailUrl || img.url}
                 alt={img.caption || `${propertyName || "Property"} ${idx + 1}`}
-                loading="lazy"
+                loading="eager"
+                decoding="async"
                 style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
               />
               {showOverlay && (
@@ -299,7 +457,7 @@ export function ChatImageAlbum({
                     alignItems: "center",
                     justifyContent: "center",
                     color: "#ffffff",
-                    fontSize: "24px",
+                    fontSize: "26px",
                     fontWeight: 700,
                     letterSpacing: "-0.02em",
                   }}
@@ -314,8 +472,8 @@ export function ChatImageAlbum({
       {showPropertyLabel && propertyName && (
         <div
           style={{
-            padding: "6px 10px",
-            fontSize: "11px",
+            padding: "8px 12px",
+            fontSize: "12px",
             color: "#cbd5e1",
             display: "flex",
             justifyContent: "space-between",
@@ -352,15 +510,24 @@ export function ChatVideoBubble({
   const hasRealPoster = Boolean(posterUrl && posterUrl !== url);
   const durationText = formatDuration(knownDuration);
 
+  const { containerRef, geometry } = useMediaContainerGeometry({
+    intrinsicWidth: 1600,
+    intrinsicHeight: 900,
+    mediaType: "video",
+  });
+
   return (
     <div
+      ref={containerRef}
+      className="wa-media-bubble wa-video-bubble"
       style={{
-        maxWidth: "min(460px, 88vw)",
+        width: `${geometry.width}px`,
+        maxWidth: "100%",
         borderRadius: "14px",
         overflow: "hidden",
         background: "#0f172a",
         border: "1px solid rgba(148, 163, 184, 0.24)",
-        boxShadow: "0 4px 14px rgba(2, 6, 23, 0.3)",
+        boxShadow: "0 4px 16px rgba(2, 6, 23, 0.3)",
       }}
     >
       {!playing ? (
@@ -372,7 +539,7 @@ export function ChatVideoBubble({
             position: "relative",
             display: "block",
             width: "100%",
-            aspectRatio: "16 / 9",
+            height: `${geometry.height}px`,
             padding: 0,
             border: "none",
             background: "linear-gradient(135deg, #020617 0%, #1e293b 100%)",
@@ -384,7 +551,8 @@ export function ChatVideoBubble({
             <img
               src={posterUrl}
               alt={caption || filename || "Video preview"}
-              loading="lazy"
+              loading="eager"
+              decoding="async"
               style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
             />
           )}
@@ -400,11 +568,11 @@ export function ChatVideoBubble({
           >
             <div
               style={{
-                width: "58px",
-                height: "58px",
+                width: "62px",
+                height: "62px",
                 borderRadius: "999px",
                 background: "rgba(2, 6, 23, 0.72)",
-                border: "2px solid rgba(255, 255, 255, 0.85)",
+                border: "2px solid rgba(255, 255, 255, 0.88)",
                 color: "#ffffff",
                 display: "flex",
                 alignItems: "center",
@@ -412,17 +580,17 @@ export function ChatVideoBubble({
                 backdropFilter: "blur(6px)",
               }}
             >
-              <Play size={26} weight="fill" style={{ marginLeft: "3px" }} />
+              <Play size={28} weight="fill" style={{ marginLeft: "3px" }} />
             </div>
           </div>
           <div
             style={{
               position: "absolute",
-              bottom: "8px",
-              left: "8px",
-              padding: "3px 8px",
+              bottom: "10px",
+              left: "10px",
+              padding: "3px 10px",
               borderRadius: "999px",
-              background: "rgba(2, 6, 23, 0.76)",
+              background: "rgba(2, 6, 23, 0.78)",
               color: "#f8fafc",
               fontSize: "11px",
               fontWeight: 600,
@@ -432,7 +600,7 @@ export function ChatVideoBubble({
           </div>
         </button>
       ) : failed ? (
-        <div style={{ padding: "18px 14px", textAlign: "center", color: "#cbd5e1", fontSize: "12px" }}>
+        <div style={{ padding: "20px 14px", textAlign: "center", color: "#cbd5e1", fontSize: "12px" }}>
           <WarningCircle size={22} className="text-amber-400" style={{ margin: "0 auto 6px" }} />
           <div>This video could not be played in your browser.</div>
           <a
@@ -459,14 +627,14 @@ export function ChatVideoBubble({
             if (Number.isFinite(dur) && dur > 0) setKnownDuration(dur);
           }}
           onError={() => setFailed(true)}
-          style={{ width: "100%", maxHeight: "340px", display: "block", background: "#000000" }}
+          style={{ width: "100%", maxHeight: "360px", display: "block", background: "#000000" }}
         />
       )}
 
       {(caption || filename || propertyName) && (
         <div
           style={{
-            padding: "7px 10px",
+            padding: "8px 12px",
             fontSize: "12px",
             color: "#e2e8f0",
             display: "flex",
@@ -485,7 +653,7 @@ export function ChatVideoBubble({
             title="Download video"
             style={{ color: "#94a3b8", display: "inline-flex", alignItems: "center", flexShrink: 0 }}
           >
-            <DownloadSimple size={15} />
+            <DownloadSimple size={16} />
           </a>
         </div>
       )}
@@ -523,8 +691,9 @@ export function ChatDocumentBubble({
 
   return (
     <div
+      className="wa-media-bubble wa-document-bubble"
       style={{
-        maxWidth: "min(420px, 88vw)",
+        width: "min(440px, 100%)",
         borderRadius: "14px",
         padding: "10px 12px",
         background: "#0f172a",
@@ -628,203 +797,36 @@ export function ChatMediaViewer({
   payload: ViewerPayload;
   onClose: () => void;
 }) {
-  const [index, setIndex] = useState(payload.initialIndex);
-  const [zoom, setZoom] = useState(1);
-  const touchStartX = useRef<number | null>(null);
-  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-
-  const items = payload.items;
-  const current = items[index] || items[0];
-
-  useEffect(() => {
-    setIndex(payload.initialIndex);
-    setZoom(1);
-  }, [payload]);
-
-  useEffect(() => {
-    previousFocusRef.current = document.activeElement as HTMLElement | null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    closeBtnRef.current?.focus();
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === "ArrowRight" && items.length > 1) {
-        e.preventDefault();
-        setZoom(1);
-        setIndex((i) => (i + 1) % items.length);
-      } else if (e.key === "ArrowLeft" && items.length > 1) {
-        e.preventDefault();
-        setZoom(1);
-        setIndex((i) => (i - 1 + items.length) % items.length);
-      }
+  const slides = payload.items.map((item) => {
+    const isVideo = Boolean(item.mimeType?.startsWith("video/"));
+    if (isVideo) {
+      return {
+        type: "video" as const,
+        poster: item.thumbnailUrl,
+        sources: [{ src: item.url, type: item.mimeType || "video/mp4" }],
+        description: item.caption || payload.propertyName || undefined,
+        download: item.url,
+      };
+    }
+    return {
+      src: item.url,
+      alt: item.caption || payload.propertyName || "Property photograph",
+      description: item.caption || payload.propertyName || undefined,
+      download: item.url,
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = prevOverflow;
-      previousFocusRef.current?.focus?.();
-    };
-  }, [items.length, onClose]);
+  });
 
-  if (!current) return null;
+  if (slides.length === 0) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={current.caption || payload.propertyName || "Media viewer"}
-      onClick={onClose}
-      onTouchStart={(e) => {
-        touchStartX.current = e.touches[0]?.clientX ?? null;
-      }}
-      onTouchEnd={(e) => {
-        if (touchStartX.current === null || items.length <= 1) return;
-        const dx = (e.changedTouches[0]?.clientX ?? 0) - touchStartX.current;
-        if (Math.abs(dx) > 40) {
-          setZoom(1);
-          setIndex((i) => (dx < 0 ? (i + 1) % items.length : (i - 1 + items.length) % items.length));
-        }
-        touchStartX.current = null;
-      }}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 1200,
-        background: "rgba(2, 6, 23, 0.94)",
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: "space-between",
-        padding: "14px",
-      }}
-    >
-      {/* Top toolbar */}
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", color: "#f8fafc", zIndex: 2 }}
-      >
-        <div style={{ fontSize: "13px", fontWeight: 600 }}>
-          {items.length > 1 ? `${index + 1} / ${items.length}` : payload.propertyName || "Preview"}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
-            aria-label="Zoom out"
-            style={viewerBtnStyle}
-          >
-            <MagnifyingGlassMinus size={18} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(3, Number((z + 0.5).toFixed(1))))}
-            aria-label="Zoom in"
-            style={viewerBtnStyle}
-          >
-            <MagnifyingGlassPlus size={18} />
-          </button>
-          <a
-            href={current.url}
-            download={current.caption || "property-media"}
-            aria-label="Download image"
-            style={viewerBtnStyle}
-          >
-            <DownloadSimple size={18} />
-          </a>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            onClick={onClose}
-            aria-label="Close media viewer"
-            style={viewerBtnStyle}
-          >
-            <X size={20} />
-          </button>
-        </div>
-      </div>
-
-      {/* Main image stage */}
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          position: "relative",
-          flex: 1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          overflow: "auto",
-          margin: "8px 0",
-        }}
-      >
-        {items.length > 1 && (
-          <button
-            type="button"
-            onClick={() => {
-              setZoom(1);
-              setIndex((i) => (i - 1 + items.length) % items.length);
-            }}
-            aria-label="Previous image"
-            style={{ ...viewerBtnStyle, position: "fixed", left: "14px", top: "50%", transform: "translateY(-50%)", zIndex: 3 }}
-          >
-            <CaretLeft size={22} />
-          </button>
-        )}
-
-        <img
-          src={current.url}
-          alt={current.caption || payload.propertyName || "Property image"}
-          style={{
-            maxWidth: zoom === 1 ? "92vw" : "none",
-            maxHeight: zoom === 1 ? "78vh" : "none",
-            transform: `scale(${zoom})`,
-            transformOrigin: "center center",
-            transition: "transform 150ms ease",
-            objectFit: "contain",
-            borderRadius: "8px",
-          }}
-        />
-
-        {items.length > 1 && (
-          <button
-            type="button"
-            onClick={() => {
-              setZoom(1);
-              setIndex((i) => (i + 1) % items.length);
-            }}
-            aria-label="Next image"
-            style={{ ...viewerBtnStyle, position: "fixed", right: "14px", top: "50%", transform: "translateY(-50%)", zIndex: 3 }}
-          >
-            <CaretRight size={22} />
-          </button>
-        )}
-      </div>
-
-      {/* Bottom caption */}
-      {(current.caption || payload.propertyName) && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          style={{ textAlign: "center", color: "#e2e8f0", fontSize: "13px", paddingBottom: "4px" }}
-        >
-          {current.caption || payload.propertyName}
-        </div>
-      )}
-    </div>
+    <Lightbox
+      open={true}
+      close={onClose}
+      index={payload.initialIndex}
+      slides={slides}
+      plugins={[Zoom, Fullscreen, Video, Download, Counter, Captions]}
+      zoom={{ maxZoomPixelRatio: 3, scrollToZoom: true }}
+      carousel={{ finite: slides.length <= 1 }}
+    />
   );
 }
-
-const viewerBtnStyle: React.CSSProperties = {
-  width: "36px",
-  height: "36px",
-  borderRadius: "999px",
-  border: "1px solid rgba(148, 163, 184, 0.3)",
-  background: "rgba(15, 23, 42, 0.8)",
-  color: "#f8fafc",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  cursor: "pointer",
-  textDecoration: "none",
-};

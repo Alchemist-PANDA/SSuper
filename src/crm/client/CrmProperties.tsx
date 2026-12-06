@@ -91,13 +91,28 @@ function isVideoFile(file: File): boolean {
   return file.type.startsWith("video/") || /\.(mp4|webm)$/i.test(file.name);
 }
 
-async function extractVideoPosterBlob(file: File): Promise<Blob | null> {
+interface VideoExtractionResult {
+  posterBlob: Blob | null;
+  posterDataUrl: string | null;
+  durationSec: number | null;
+  videoWidth: number | null;
+  videoHeight: number | null;
+}
+
+async function extractVideoMetadataAndPoster(file: File): Promise<VideoExtractionResult> {
   return new Promise((resolve) => {
     const objUrl = URL.createObjectURL(file);
     const video = document.createElement("video");
     video.muted = true;
     video.playsInline = true;
     video.preload = "metadata";
+    const empty: VideoExtractionResult = {
+      posterBlob: null,
+      posterDataUrl: null,
+      durationSec: null,
+      videoWidth: null,
+      videoHeight: null,
+    };
     const cleanup = () => {
       URL.revokeObjectURL(objUrl);
       video.removeAttribute("src");
@@ -105,9 +120,15 @@ async function extractVideoPosterBlob(file: File): Promise<Blob | null> {
     };
     const timer = window.setTimeout(() => {
       cleanup();
-      resolve(null);
+      resolve(empty);
     }, 5000);
+    let capturedDuration: number | null = null;
+    let capturedW: number | null = null;
+    let capturedH: number | null = null;
     video.onloadedmetadata = () => {
+      capturedDuration = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration * 10) / 10 : null;
+      capturedW = video.videoWidth || null;
+      capturedH = video.videoHeight || null;
       const targetTime = Number.isFinite(video.duration) && video.duration > 0 ? Math.min(1, video.duration * 0.15) : 0.1;
       video.currentTime = targetTime;
     };
@@ -122,27 +143,52 @@ async function extractVideoPosterBlob(file: File): Promise<Blob | null> {
         const ctx = canvas.getContext("2d");
         if (!ctx) {
           cleanup();
-          resolve(null);
+          resolve({ ...empty, durationSec: capturedDuration, videoWidth: capturedW, videoHeight: capturedH });
           return;
         }
         ctx.drawImage(video, 0, 0, w, h);
         canvas.toBlob(
           (blob) => {
-            cleanup();
-            resolve(blob);
+            if (!blob) {
+              cleanup();
+              resolve({ ...empty, durationSec: capturedDuration, videoWidth: capturedW, videoHeight: capturedH });
+              return;
+            }
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              cleanup();
+              resolve({
+                posterBlob: blob,
+                posterDataUrl: typeof reader.result === "string" ? reader.result : null,
+                durationSec: capturedDuration,
+                videoWidth: capturedW,
+                videoHeight: capturedH,
+              });
+            };
+            reader.onerror = () => {
+              cleanup();
+              resolve({
+                posterBlob: blob,
+                posterDataUrl: null,
+                durationSec: capturedDuration,
+                videoWidth: capturedW,
+                videoHeight: capturedH,
+              });
+            };
+            reader.readAsDataURL(blob);
           },
           "image/webp",
           0.78,
         );
       } catch {
         cleanup();
-        resolve(null);
+        resolve({ ...empty, durationSec: capturedDuration, videoWidth: capturedW, videoHeight: capturedH });
       }
     };
     video.onerror = () => {
       window.clearTimeout(timer);
       cleanup();
-      resolve(null);
+      resolve(empty);
     };
     video.src = objUrl;
   });
@@ -506,6 +552,9 @@ export function CrmProperties() {
         if (cancelled) return false;
         const suggested = suggestMediaTags(fileToUpload.name, "", undefined);
         const combinedTags = Array.from(new Set([...item.tags, ...suggested]));
+        const videoMeta = isVideoFile(fileToUpload)
+          ? await extractVideoMetadataAndPoster(fileToUpload).catch(() => null)
+          : null;
 
         // Large videos (> 15 MiB) stream via R2 Multipart Upload in 6 MiB chunks
         if (isVideoFile(fileToUpload) && fileToUpload.size > MAX_SINGLE_VIDEO_BYTES) {
@@ -586,6 +635,13 @@ export function CrmProperties() {
                   fileSize: fileToUpload.size,
                   tags: combinedTags,
                   parts: uploadedParts,
+                  posterDataUrl:
+                    videoMeta?.posterDataUrl && videoMeta.posterDataUrl.length <= 700_000
+                      ? videoMeta.posterDataUrl
+                      : undefined,
+                  durationSec: videoMeta?.durationSec ?? undefined,
+                  videoWidth: videoMeta?.videoWidth ?? undefined,
+                  videoHeight: videoMeta?.videoHeight ?? undefined,
                 }),
               },
             );
@@ -609,11 +665,8 @@ export function CrmProperties() {
         fd.append("file", fileToUpload);
         fd.append("clientUploadId", item.id);
         if (combinedTags.length > 0) fd.append("tags", combinedTags.join(","));
-        if (isVideoFile(fileToUpload)) {
-          const posterBlob = await extractVideoPosterBlob(fileToUpload).catch(() => null);
-          if (posterBlob) {
-            fd.append("poster", posterBlob, "poster.webp");
-          }
+        if (videoMeta?.posterBlob) {
+          fd.append("poster", videoMeta.posterBlob, "poster.webp");
         }
 
         await new Promise<void>((resolve, reject) => {

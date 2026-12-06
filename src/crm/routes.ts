@@ -1118,6 +1118,10 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       tags?: string[];
       isCustomerVisible?: boolean;
       parts?: R2UploadedPart[];
+      posterDataUrl?: string;
+      durationSec?: number;
+      videoWidth?: number;
+      videoHeight?: number;
     } | null;
     if (!body || !body.objectKey || !Array.isArray(body.parts) || body.parts.length === 0) {
       return error("Invalid multipart completion payload", 400);
@@ -1129,10 +1133,21 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     const fileSize = Number(body.fileSize || 0);
     const mime = (body.mimeType || "video/mp4").toLowerCase().split(";")[0].trim();
     const governor = new ResourceGovernor(db);
+    let posterSize = 0;
     try {
       const mpu = ctx.mediaBucket.resumeMultipartUpload(body.objectKey, uploadId);
       await mpu.complete(body.parts);
-      await governor.commitMediaStorage(targetBiz, fileSize, fileSize);
+      if (typeof body.posterDataUrl === "string" && body.posterDataUrl.startsWith("data:image/webp;base64,")) {
+        const b64 = body.posterDataUrl.slice("data:image/webp;base64,".length);
+        const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        if (bin.byteLength > 0 && bin.byteLength <= 512 * 1024) {
+          posterSize = bin.byteLength;
+          await ctx.mediaBucket.put(`${body.objectKey}.poster.webp`, bin.buffer, {
+            httpMetadata: { contentType: "image/webp" },
+          });
+        }
+      }
+      await governor.commitMediaStorage(targetBiz, fileSize, fileSize + posterSize);
 
       const cleanName = sanitizeFilename(body.filename || "video.mp4");
       const finalTags =
@@ -1158,6 +1173,7 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
     } catch (err) {
       await governor.releaseMediaStorage(targetBiz, fileSize, 0).catch(() => undefined);
       await ctx.mediaBucket.delete(body.objectKey).catch(() => undefined);
+      await ctx.mediaBucket.delete(`${body.objectKey}.poster.webp`).catch(() => undefined);
       return error(err instanceof Error ? `Failed to complete multipart upload: ${err.message}` : "Failed to complete multipart upload", 500);
     }
   }
@@ -1272,7 +1288,12 @@ export async function handleCrmRoutes(ctx: CrmRouteContext): Promise<Response | 
       const deleted = await propSvc.deleteMediaRecord(targetBiz, mediaId);
       if (!deleted) return error("Media not found", 404);
       if (deleted.storageKind === "r2" && deleted.r2ObjectKey) {
-        if (ctx.mediaBucket) await ctx.mediaBucket.delete(deleted.r2ObjectKey).catch(() => undefined);
+        if (ctx.mediaBucket) {
+          await ctx.mediaBucket.delete(deleted.r2ObjectKey).catch(() => undefined);
+          if (deleted.mediaType === "video") {
+            await ctx.mediaBucket.delete(`${deleted.r2ObjectKey}.poster.webp`).catch(() => undefined);
+          }
+        }
         if (deleted.fileSize > 0) {
           await new ResourceGovernor(db).releaseMediaStorage(targetBiz, 0, deleted.fileSize);
         }
