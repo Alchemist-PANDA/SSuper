@@ -34,7 +34,7 @@ export function UpdateCenterTab() {
           <div>
             <h2 className="text-base font-bold text-white">Update Center</h2>
             <p className="text-xs text-slate-400">
-              Signed release manifest status, version compatibility, update policy &amp; recovery guidance.
+              Signed release manifest status, version compatibility, update policy &amp; recovery guidance (v1.1.0).
             </p>
           </div>
         </div>
