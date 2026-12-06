@@ -22,14 +22,16 @@ interface Props {
 const TRAIT_FIELDS: Array<{ key: string; label: string; low: string; high: string }> = [
   { key: "warmth", label: "Warmth", low: "Crisp", high: "Warm & Welcoming" },
   { key: "formality", label: "Formality", low: "Casual", high: "Executive" },
-  { key: "conciseness", label: "Conciseness", low: "Detailed", high: "Ultra-Brief" },
-  { key: "consultativeDepth", label: "Consultative Depth", low: "Direct", high: "Advisory" },
-  { key: "salesProactivity", label: "Sales Proactivity", low: "Passive", high: "Proactive" },
-  { key: "empathy", label: "Empathy", low: "Matter-of-Fact", high: "Empathetic" },
+  { key: "assertiveness", label: "Assertiveness", low: "Gentle", high: "Decisive" },
   { key: "persuasiveness", label: "Persuasiveness", low: "Neutral", high: "Persuasive" },
-  { key: "technicalDetail", label: "Technical Detail", low: "High-Level", high: "Specs-Focused" },
-  { key: "urgency", label: "Urgency", low: "Relaxed", high: "Action-Oriented" },
-  { key: "humour", label: "Lightness / Humour", low: "Strictly Serious", high: "Light & Personable" },
+  { key: "responseDetail", label: "Response Detail", low: "Ultra-Brief", high: "Detailed" },
+  { key: "proactivity", label: "Conversational Initiative", low: "Reactive", high: "Consultant-Led" },
+  { key: "discoveryDepth", label: "Discovery Depth", low: "Minimal", high: "Deep Discovery" },
+  { key: "counterQuestioning", label: "Counter-Questioning", low: "Rare", high: "Diagnostic" },
+  { key: "constructiveDisagreement", label: "Constructive Debate", low: "Agreeable", high: "Challenges Assumptions" },
+  { key: "negotiationConfidence", label: "Negotiation Confidence", low: "Cautious", high: "Commercial" },
+  { key: "followUpFrequency", label: "Follow-Up Frequency", low: "Answer-Only", high: "Guided" },
+  { key: "objectionIntensity", label: "Objection Exploration", low: "Light", high: "Thorough" },
 ];
 
 export function EmployeeStudioTab({ businesses }: Props) {
@@ -403,7 +405,7 @@ export function EmployeeStudioTab({ businesses }: Props) {
             {/* Section C & D: Sales Behaviour & Presentation Discipline */}
             <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
               <h3 className="text-sm font-bold text-white">C &amp; D. Sales Strategy &amp; Presentation Discipline</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">Sales Method</label>
                   <select
@@ -421,6 +423,23 @@ export function EmployeeStudioTab({ businesses }: Props) {
                     <option value="sandler">Sandler Qualification</option>
                     <option value="challenger">Challenger Insight</option>
                     <option value="meddic">MEDDIC Enterprise</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Communication Initiative</label>
+                  <select
+                    value={draft.salesBehaviour?.communicationInitiative || "balanced"}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        salesBehaviour: { ...(draft.salesBehaviour || {}), communicationInitiative: e.target.value },
+                      })
+                    }
+                    className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-white"
+                  >
+                    <option value="customer_led">Customer-Led (Minimal Questions)</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="consultant_led">Consultant-Led (Proactive)</option>
                   </select>
                 </div>
                 <div>

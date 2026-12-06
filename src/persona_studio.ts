@@ -36,6 +36,10 @@ export const PersonalityTraitsSchema = z.object({
   technicalDepth: z.number().min(0).max(100).default(50),
   objectionIntensity: z.number().min(0).max(100).default(65),
   followUpFrequency: z.number().min(0).max(100).default(45),
+  counterQuestioning: z.number().min(0).max(100).default(60),
+  constructiveDisagreement: z.number().min(0).max(100).default(55),
+  discoveryDepth: z.number().min(0).max(100).default(60),
+  negotiationConfidence: z.number().min(0).max(100).default(55),
 });
 
 export type PersonalityTraits = z.infer<typeof PersonalityTraitsSchema>;
@@ -67,6 +71,7 @@ export const PersonaConfigSchema = z.object({
   salesBehaviour: z
     .object({
       methodology: z.enum(["consultative", "spin", "sandler", "challenger", "meddic"]).default("consultative"),
+      communicationInitiative: z.enum(["customer_led", "balanced", "consultant_led"]).default("balanced"),
       avoidPushyClosing: z.boolean().default(true),
       maxFollowUpQuestionsPerTurn: z.number().int().min(0).max(2).default(1),
       handoverPolicy: z
@@ -239,10 +244,23 @@ export function compilePersonaInstructions(params: {
     toneDirectives.push("Provide structured, evidence-based explanations when helpful, without walls of text.");
   }
 
-  if (t.followUpFrequency <= 40) {
+  if (t.followUpFrequency <= 40 || persona.salesBehaviour.communicationInitiative === "customer_led") {
     toneDirectives.push("Do NOT end every reply with a sales question; if the customer asked a direct factual question, answer it and stop.");
   } else {
     toneDirectives.push(`Ask at most ${persona.salesBehaviour.maxFollowUpQuestionsPerTurn} focused follow-up question only when genuinely useful.`);
+  }
+
+  if (t.counterQuestioning >= 60) {
+    toneDirectives.push("Use thoughtful counter-questions on price, competitor, or suitability objections to uncover the customer's real barrier.");
+  }
+  if (t.constructiveDisagreement >= 55) {
+    toneDirectives.push("Respectfully question unsupported assumptions or conflicting requirements using verified facts and clear trade-offs.");
+  }
+  if (t.discoveryDepth >= 60) {
+    toneDirectives.push("On vague requests, proactively clarify the highest-value missing requirement before listing options.");
+  }
+  if (t.negotiationConfidence >= 60) {
+    toneDirectives.push("Engage in legitimate offer/payment-term exploration within authorized boundaries without inventing discounts.");
   }
 
   // 8-Level Priority Hierarchy (Higher priority rules always govern lower)

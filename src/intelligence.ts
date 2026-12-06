@@ -97,6 +97,16 @@ export const WorkingMemorySchema = z.object({
       }),
     )
     .default([]),
+  questionsAsked: z.array(z.string()).default([]),
+  unansweredQuestions: z.array(z.string()).default([]),
+  declinedTopics: z.array(z.string()).default([]),
+  confirmedPriorities: z.array(z.string()).default([]),
+  inferredPriorities: z.array(z.string()).default([]),
+  decisionCriteria: z.array(z.string()).default([]),
+  unresolvedObjections: z.array(z.string()).default([]),
+  recentDialogueActions: z.array(z.string()).default([]),
+  conversationObjective: z.string().optional(),
+  customerLedMode: z.boolean().default(false),
 });
 
 export type WorkingMemory = z.infer<typeof WorkingMemorySchema>;
@@ -458,6 +468,23 @@ export function updateWorkingMemoryFromTurn(
     mem.preferenceUpdates = mem.preferenceUpdates.slice(-10);
   }
 
+  if (/\b(just\s+answer\s+(my|the)\s+questions?|stop\s+asking\s+(me\s+)?questions?|no\s+(more\s+)?questions?|don'?t\s+ask\s+(me\s+)?questions?)\b/i.test(userMessage)) {
+    mem.customerLedMode = true;
+    mem.declinedTopics = Array.from(new Set([...mem.declinedTopics, "follow_up_questions"]));
+  }
+  if (/\b(don'?t\s+want\s+to\s+(share|give)\s+(my\s+)?(phone|number|email|contact|details)|won'?t\s+share\s+(my\s+)?(phone|number|email|contact)|prefer\s+not\s+to\s+(share|give)\s+(my\s+)?(phone|number|email|contact)|no\s+phone\s+number)\b/i.test(userMessage)) {
+    mem.declinedTopics = Array.from(new Set([...mem.declinedTopics, "contact"]));
+  }
+  if (sig.objections.length > 0) {
+    mem.unresolvedObjections = Array.from(new Set([...mem.unresolvedObjections, ...sig.objections])).slice(-6);
+  }
+  if (sig.investmentVsResidential && !mem.confirmedPriorities.includes(sig.investmentVsResidential)) {
+    mem.confirmedPriorities.push(sig.investmentVsResidential);
+  }
+  if (sig.buyingVsRenting && !mem.confirmedPriorities.includes(sig.buyingVsRenting)) {
+    mem.confirmedPriorities.push(sig.buyingVsRenting);
+  }
+
   return mem;
 }
 
@@ -500,6 +527,9 @@ export function buildCompactWorkingMemoryPrompt(mem: WorkingMemory): string {
   if (mem.viewingInterest?.requested) {
     parts.push(`viewing=requested(${mem.viewingInterest.preferredDay || "flexible"})`);
   }
+  if (mem.declinedTopics.length > 0) parts.push(`declined=${mem.declinedTopics.join(",")}`);
+  if (mem.questionsAsked.length > 0) parts.push(`asked=${mem.questionsAsked.slice(-5).join(",")}`);
+  if (mem.customerLedMode) parts.push("customerLedMode=true");
   if (mem.salesStage) parts.push(`stage=${mem.salesStage}`);
   return parts.length > 0 ? parts.join(" | ") : "none";
 }
