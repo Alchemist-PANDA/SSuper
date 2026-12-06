@@ -310,10 +310,17 @@ async function cmdInstall(flags) {
     logLine("Building & deploying Worker...");
     runCmd("npm", ["run", "build"], { cwd: installDir });
     const distClient = path.join(installDir, "dist", "client");
+    const distRootAssets = path.join(installDir, "dist", "assets");
     const pubDir = path.join(installDir, "public");
+    fs.mkdirSync(pubDir, { recursive: true });
     if (fs.existsSync(distClient)) {
       fs.rmSync(path.join(pubDir, "assets"), { recursive: true, force: true });
       fs.cpSync(distClient, pubDir, { recursive: true });
+    } else if (fs.existsSync(distRootAssets)) {
+      fs.rmSync(path.join(pubDir, "assets"), { recursive: true, force: true });
+      fs.cpSync(distRootAssets, path.join(pubDir, "assets"), { recursive: true });
+      const idx = path.join(installDir, "dist", "index.html");
+      if (fs.existsSync(idx)) fs.copyFileSync(idx, path.join(pubDir, "index.html"));
     }
     const depRes = runCmd("npx", ["wrangler", "deploy", "-c", customerCfgPath], { cwd: installDir, capture: true });
     console.log(depRes.stdout || "");
@@ -427,10 +434,17 @@ async function cmdUpdate(flags) {
 
     runCmd("npm", ["run", "build"], { cwd: reg.installDir });
     const distClient = path.join(reg.installDir, "dist", "client");
+    const distRootAssets = path.join(reg.installDir, "dist", "assets");
     const pubDir = path.join(reg.installDir, "public");
+    fs.mkdirSync(pubDir, { recursive: true });
     if (fs.existsSync(distClient)) {
       fs.rmSync(path.join(pubDir, "assets"), { recursive: true, force: true });
       fs.cpSync(distClient, pubDir, { recursive: true });
+    } else if (fs.existsSync(distRootAssets)) {
+      fs.rmSync(path.join(pubDir, "assets"), { recursive: true, force: true });
+      fs.cpSync(distRootAssets, path.join(pubDir, "assets"), { recursive: true });
+      const idx = path.join(reg.installDir, "dist", "index.html");
+      if (fs.existsSync(idx)) fs.copyFileSync(idx, path.join(pubDir, "index.html"));
     }
     runCmd("npx", ["wrangler", "deploy", "-c", reg.configPath], { cwd: reg.installDir });
 

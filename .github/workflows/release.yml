@@ -50,13 +50,19 @@ jobs:
         run: |
           npm test
           npm run test:multi
-          node --import ./tests/register.mjs --test tests/persona_and_presentation.test.mjs tests/openrouter_routing.test.mjs tests/property_media_library.test.mjs tests/scenarios_a_to_m.test.mjs
+          node --import ./tests/register.mjs --test tests/persona_and_presentation.test.mjs tests/openrouter_routing.test.mjs tests/property_media_library.test.mjs tests/scenarios_a_to_m.test.mjs tests/distribution_and_update.test.mjs
 
       - name: Build production Worker & frontend bundles
         run: |
           npm run build
           rm -rf public/assets
-          cp -R dist/client/* public/
+          mkdir -p public
+          if [ -d dist/client ]; then
+            cp -R dist/client/* public/
+          elif [ -d dist/assets ]; then
+            cp -R dist/assets public/
+            [ -f dist/index.html ] && cp dist/index.html public/
+          fi
 
       - name: Build, scan, checksum & sign release package
         env:

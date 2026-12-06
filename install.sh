@@ -43,7 +43,8 @@ if [ "$MODE" = "update-cloud" ]; then
   cp -R "$TMP_DIR/ext/"* .
   npm ci --no-audit --no-fund
   npm run build
-  rm -rf public/assets && cp -R dist/client/* public/
+  rm -rf public/assets && mkdir -p public
+  if [ -d dist/client ]; then cp -R dist/client/* public/; elif [ -d dist/assets ]; then cp -R dist/assets public/ && [ -f dist/index.html ] && cp dist/index.html public/; fi
   npx wrangler deploy -c "${AI10_CONFIG_FILE:-wrangler.customer.jsonc}"
   ok "Cloud auto-update completed."
   exit 0
