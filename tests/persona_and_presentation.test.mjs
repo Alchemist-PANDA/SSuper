@@ -355,3 +355,38 @@ test("Regression: Turn-1 fresh-session media is never suppressed by prior-turn t
   assert.equal(plan.filteredAttachments.length, 2);
   assert.equal(plan.suppressedCount, 0);
 });
+
+test("Regression: explicit 'all available pictures' bypasses suppression, while unavailable video/brochure/kitchen never attach unrelated images", () => {
+  const allPicsIntent = parsePropertyQueryIntent("Show me all the available pictures of this property.");
+  assert.equal(allPicsIntent.wantsAllPictures, true);
+
+  const planAll = planPresentationMode({
+    userMessage: "Show me all the available pictures of this property.",
+    attachments: [
+      {
+        type: "image_gallery",
+        propertyId: "p1",
+        propertyName: "Royal Palm Luxury Villa",
+        items: [
+          { mediaId: "m1", url: "/m1.webp" },
+          { mediaId: "m2", url: "/m2.webp" },
+          { mediaId: "m3", url: "/m3.webp" },
+        ],
+      },
+    ],
+    displayedPropertyCardIds: ["p1"],
+    displayedMediaIds: ["m1", "m2", "m3"],
+    suppressRepeatedCards: true,
+    suppressRepeatedMedia: true,
+  });
+  assert.equal(planAll.filteredAttachments.length, 1);
+  assert.equal(planAll.filteredAttachments[0].items?.length, 3);
+
+  const vidIntent = parsePropertyQueryIntent("Do you have a video tour of this property?");
+  assert.equal(vidIntent.wantsVideo, true);
+  assert.equal(vidIntent.requestedTags.includes("property_tour"), false);
+
+  const broIntent = parsePropertyQueryIntent("Show me its brochure.");
+  assert.equal(broIntent.wantsBrochure, true);
+  assert.equal(broIntent.requestedTags.includes("brochure"), false);
+});

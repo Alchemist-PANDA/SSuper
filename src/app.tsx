@@ -1368,11 +1368,13 @@ function MessageBubble({
               }
 
               if (att.type === "image_gallery" && att.items && att.items.length > 0) {
+                const multiPropCount = attachments.filter((a) => a.type === "image_gallery" || a.type === "property_card").length;
                 return (
                   <ChatImageAlbum
                     key={`gal_${att.propertyId}_${i}`}
                     items={att.items}
                     propertyName={att.propertyName}
+                    showPropertyLabel={multiPropCount > 1}
                     onOpenViewer={(p) => onOpenViewer?.(p)}
                   />
                 );

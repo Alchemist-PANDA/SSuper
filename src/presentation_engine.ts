@@ -60,6 +60,11 @@ export function detectCustomerEmotionalAndActionSignals(message: string): {
       lower,
     );
 
+  const isExplicitAllOrSameMedia =
+    /\b(all\s+(?:the\s+)?(?:available\s+)?(?:pics|pictures|photos|images)|every\s+(?:pic|picture|photo|image)|same\s+(?:pics|pictures|photos|images)\s+again|show\s+(?:them|those|the\s+(?:pics|pictures|photos|images))\s+again)\b/i.test(
+      lower,
+    );
+
   const isUnseenMediaRequest =
     /\b(other\s+(pictures|photos|images)|more\s+(pictures|photos|images)|unseen\s+(pictures|photos|images)|different\s+(pictures|photos|images)|any\s+other\s+(pictures|photos|images))\b/i.test(
       lower,
@@ -111,6 +116,7 @@ export function detectCustomerEmotionalAndActionSignals(message: string): {
   return {
     isRejectionOfCurrentProperty,
     isExplicitFullRedisplay,
+    isExplicitAllOrSameMedia,
     isUnseenMediaRequest,
     isPriceWhyOrRidiculous,
     isPastBadExperience,
@@ -178,7 +184,8 @@ export function planPresentationMode(params: {
   const allowFullRedisplay = sig.isExplicitFullRedisplay;
   const allowRequestedMedia =
     allowFullRedisplay ||
-    /\b(pool|swimming|kitchen|bedroom|bathroom|garden|balcony|parking|exterior|interior|living\s+room|cook|evenings|outdoor|video|tour|walkthrough|floor\s*plan|floorplan|naksha|brochure|pdf|flyer|factsheet)\b/i.test(
+    sig.isExplicitAllOrSameMedia ||
+    /\b(pool|swimming|kitchen|bedroom|bathroom|garden|balcony|parking|garage|exterior|interior|living\s+room|cook|evenings|outdoor|video|walkthrough|floor\s*plan|floorplan|naksha|brochure|pdf|flyer|factsheet)\b/i.test(
       userMessage,
     );
   const filtered: ChatMediaAttachment[] = [];

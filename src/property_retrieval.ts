@@ -606,6 +606,7 @@ const STOP_WORDS = new Set([
 
 interface ParsedQueryIntent {
   wantsImages: boolean;
+  wantsAllPictures: boolean;
   wantsVideo: boolean;
   wantsFloorPlan: boolean;
   wantsBrochure: boolean;
@@ -632,6 +633,10 @@ export function parsePropertyQueryIntent(message: string): ParsedQueryIntent {
     /\b(pic|pics|picture|pictures|photo|photos|image|images|tasveer|tasveerein|gallery|photos?|dikhao|bhejo)\b/.test(
       norm,
     );
+  const wantsAllPictures =
+    /\b(all\s+(?:the\s+)?(?:available\s+)?(?:pics|pictures|photos|images)|every\s+(?:pic|picture|photo|image)|same\s+(?:pics|pictures|photos|images)\s+again|show\s+(?:them|those|the\s+(?:pics|pictures|photos|images))\s+again)\b/.test(
+      norm,
+    );
   const wantsVideo = /\b(video|videos|tour|walkthrough|clip)\b/.test(norm);
   const wantsFloorPlan = /\b(floor\s*plan|floorplan|layout|naksha|blueprint)\b/.test(norm);
   const wantsBrochure = /\b(brochure|pdf|document|factsheet|flyer)\b/.test(norm);
@@ -651,7 +656,11 @@ export function parsePropertyQueryIntent(message: string): ParsedQueryIntent {
   );
 
   const requestedTags: MediaTagCategory[] = [];
+  const isPureDocOrVideoQuery = (wantsVideo || wantsFloorPlan || wantsBrochure) && !wantsImages && !wantsAllPictures;
   for (const rule of TAG_FILENAME_RULES) {
+    if (isPureDocOrVideoQuery && (rule.tag === "property_tour" || rule.tag === "floor_plan" || rule.tag === "brochure")) {
+      continue;
+    }
     if (rule.patterns.some((rx) => rx.test(norm))) {
       requestedTags.push(rule.tag);
     }
@@ -716,6 +725,7 @@ export function parsePropertyQueryIntent(message: string): ParsedQueryIntent {
 
   return {
     wantsImages,
+    wantsAllPictures,
     wantsVideo,
     wantsFloorPlan,
     wantsBrochure,
@@ -1294,7 +1304,7 @@ export async function retrievePropertyResponse(params: {
         replyLines.push(`Here is the property video tour for **${prop.name}** (${priceLabel}).`);
       } else {
         replyLines.push(
-          `A video tour for **${prop.name}** is not currently available in our media library.${images.length > 0 ? " I have included the available property photos instead." : ""}`,
+          `A video tour for **${prop.name}** is not currently available. I can share the available property photos or arrange a viewing if you'd like.`,
         );
       }
     }
@@ -1317,7 +1327,7 @@ export async function retrievePropertyResponse(params: {
         }
         replyLines.push(`Here is the floor plan for **${prop.name}**.`);
       } else {
-        replyLines.push(`No floor plan is currently uploaded for **${prop.name}**.`);
+        replyLines.push(`A floor plan for **${prop.name}** is not currently available.`);
       }
     }
 
@@ -1339,59 +1349,65 @@ export async function retrievePropertyResponse(params: {
         }
         replyLines.push(`Here is the brochure/document for **${prop.name}**.`);
       } else {
-        replyLines.push(`No PDF brochure is currently uploaded for **${prop.name}**.`);
+        replyLines.push(`A PDF brochure for **${prop.name}** is not currently available.`);
       }
     }
 
-    // Images (explicit request, tag request, "show me X", or "all info")
-    const nonDocTags = intent.requestedTags.filter((t) => t !== "floor_plan" && t !== "brochure");
-    const hasUnfulfilledDocTag =
-      (intent.requestedTags.includes("floor_plan") && !(intent.wantsFloorPlan && floorPlans.length > 0)) ||
-      (intent.requestedTags.includes("brochure") && !(intent.wantsBrochure && brochures.length > 0));
+    // Images (explicit request, all-pictures request, specific room/amenity tag, or initial property overview)
+    const imageTags = intent.requestedTags.filter(
+      (t) => t !== "floor_plan" && t !== "brochure" && t !== "property_tour",
+    );
     const shouldIncludeImages =
       intent.wantsImages ||
-      intent.wantsAllInfo ||
+      intent.wantsAllPictures ||
       intent.wantsMore ||
-      nonDocTags.length > 0 ||
-      hasUnfulfilledDocTag ||
+      imageTags.length > 0 ||
       (!intent.wantsVideo && !intent.wantsFloorPlan && !intent.wantsBrochure && !intent.wantsCost && !intent.wantsSpecs);
 
     if (shouldIncludeImages && images.length > 0) {
       let selected = images;
-      // Filter by requested tag or caption/filename match (e.g. swimming_pool, bedroom)
-      if (intent.requestedTags.length > 0) {
+      let shouldEmitGallery = true;
+
+      // Filter by requested room/amenity tag (strict relevance: never substitute unrelated general photos!)
+      if (imageTags.length > 0) {
         const tagMatches = images.filter((img) => {
           const inferred = suggestMediaTags(img.filename, img.caption, img.mediaType);
-          return intent.requestedTags.some((t) => img.tags.includes(t) || inferred.includes(t));
+          return imageTags.some((t) => img.tags.includes(t) || inferred.includes(t));
         });
         if (tagMatches.length > 0) {
           selected = tagMatches;
           if (replyLines.length === 0) {
             replyLines.push(
-              `Here ${tagMatches.length === 1 ? "is the" : "are the"} **${intent.requestedTags.map((t) => t.replace(/_/g, " ")).join(", ")}** photo(s) for **${prop.name}**:`,
+              `Here ${tagMatches.length === 1 ? "is the" : "are the"} **${imageTags.map((t) => t.replace(/_/g, " ")).join(", ")}** photo(s) for **${prop.name}**:`,
             );
           }
         } else {
+          shouldEmitGallery = false;
           replyLines.push(
-            `No photos specifically tagged or captioned for "${intent.requestedTags.map((t) => t.replace(/_/g, " ")).join(", ")}" were found for **${prop.name}** (untagged images are not visually analyzed). Here are the general property photos available:`,
+            `We don't currently have dedicated **${imageTags.map((t) => t.replace(/_/g, " ")).join(", ")}** photographs available for **${prop.name}**. Would you like me to share the general property photos instead?`,
           );
         }
-      }
-      // For "more pictures" / "other pictures", prioritize unseen media first and never silently repeat all already-shown photos
-      let shouldEmitGallery = true;
-      if (intent.wantsMore) {
+      } else if (intent.wantsAllPictures) {
+        shouldEmitGallery = true;
+        selected = images;
+        replyLines.push(
+          `Here are all ${Math.min(12, images.length)} available photograph(s) for **${prop.name}**:`,
+        );
+      } else if (intent.wantsMore) {
         const unseen = selected.filter((img) => !memory.displayedMediaIds.includes(img.id));
         if (unseen.length > 0) {
           selected = unseen;
         } else {
           shouldEmitGallery = false;
           replyLines.push(
-            `You have already seen all ${selected.length} uploaded photo(s) for **${prop.name}**.`,
+            `You have already seen all ${selected.length} available photograph(s) for **${prop.name}**.`,
           );
         }
       }
+
+      const maxItems = intent.wantsAllPictures ? 12 : 6;
       const galleryItems = shouldEmitGallery
-        ? selected.slice(0, 6).map((img) => {
+        ? selected.slice(0, maxItems).map((img) => {
             memory.displayedMediaIds.push(img.id);
             return {
               mediaId: img.id,

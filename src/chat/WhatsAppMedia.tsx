@@ -83,12 +83,13 @@ export function ChatImageBubble({
   return (
     <div
       style={{
-        maxWidth: "min(450px, 88vw)",
-        borderRadius: "14px",
+        width: "fit-content",
+        maxWidth: "min(420px, 84vw)",
+        borderRadius: "12px",
         overflow: "hidden",
         background: "#0f172a",
-        border: "1px solid rgba(148, 163, 184, 0.22)",
-        boxShadow: "0 4px 14px rgba(2, 6, 23, 0.28)",
+        border: "1px solid rgba(148, 163, 184, 0.2)",
+        boxShadow: "0 2px 10px rgba(2, 6, 23, 0.24)",
       }}
     >
       <div style={{ position: "relative", background: "#020617" }}>
@@ -218,15 +219,17 @@ export function ChatImageBubble({
 export function ChatImageAlbum({
   items,
   propertyName,
+  showPropertyLabel = false,
   onOpenViewer,
 }: {
   items: AlbumMediaItem[];
   propertyName?: string;
+  showPropertyLabel?: boolean;
   onOpenViewer: (payload: ViewerPayload) => void;
 }) {
   if (items.length === 0) return null;
   if (items.length === 1) {
-    return <ChatImageBubble item={items[0]} propertyName={propertyName} onOpenViewer={onOpenViewer} />;
+    return <ChatImageBubble item={items[0]} propertyName={showPropertyLabel ? propertyName : undefined} onOpenViewer={onOpenViewer} />;
   }
 
   const visible = items.slice(0, 4);
@@ -243,12 +246,12 @@ export function ChatImageAlbum({
   return (
     <div
       style={{
-        maxWidth: "min(460px, 88vw)",
-        borderRadius: "14px",
+        width: "min(400px, 84vw)",
+        borderRadius: "12px",
         overflow: "hidden",
         background: "#0f172a",
-        border: "1px solid rgba(148, 163, 184, 0.22)",
-        boxShadow: "0 4px 14px rgba(2, 6, 23, 0.28)",
+        border: "1px solid rgba(148, 163, 184, 0.2)",
+        boxShadow: "0 2px 10px rgba(2, 6, 23, 0.24)",
       }}
     >
       <div style={gridStyle}>
@@ -308,7 +311,7 @@ export function ChatImageAlbum({
           );
         })}
       </div>
-      {propertyName && (
+      {showPropertyLabel && propertyName && (
         <div
           style={{
             padding: "6px 10px",
