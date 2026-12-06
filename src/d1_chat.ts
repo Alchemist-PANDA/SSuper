@@ -487,7 +487,42 @@ export async function handleD1ChatRequest(params: {
         new Set([...prevIds, ...propRes.matchedPropertyIds]),
       );
     }
-    if (propRes.handled && !turnSignals.isComplexMultiIntent && !detectDialogueSignals({ userMessage, memory: { ...(lead.propertyMemory || {}), recentPropertyIds: [], displayedPropertyCardIds: [], displayedMediaIds: [], rejectedPropertyIds: [], buyerScopes: {}, statedRequirements: [], preferredLocations: [], preferredPropertyTypes: [], amenities: [], objections: [], statedPreferences: [], inferredPreferences: [], preferenceUpdates: [], questionsAsked: [], unansweredQuestions: [], declinedTopics: [], confirmedPriorities: [], inferredPriorities: [], decisionCriteria: [], unresolvedObjections: [], recentDialogueActions: [], customerLedMode: false } }).requiresAiReasoning) {
+    const preDialogueSig = detectDialogueSignals({
+      userMessage,
+      memory: {
+        ...(lead.propertyMemory || {}),
+        recentPropertyIds: [],
+        displayedPropertyCardIds: [],
+        displayedMediaIds: [],
+        rejectedPropertyIds: [],
+        buyerScopes: {},
+        statedRequirements: [],
+        preferredLocations: [],
+        preferredPropertyTypes: [],
+        amenities: [],
+        objections: [],
+        statedPreferences: [],
+        inferredPreferences: [],
+        preferenceUpdates: [],
+        questionsAsked: [],
+        unansweredQuestions: [],
+        declinedTopics: [],
+        confirmedPriorities: [],
+        inferredPriorities: [],
+        decisionCriteria: [],
+        unresolvedObjections: [],
+        recentDialogueActions: [],
+        customerLedMode: false,
+      },
+    });
+    const asksForMediaExplicitly = /\b(photo|photos|picture|pictures|pics|image|images|video|walkthrough|brochure|pdf|floor\s*plan|naksha|show\s+me)\b/i.test(
+      userMessage,
+    );
+    const blockShortCircuit =
+      preDialogueSig.requiresAiReasoning ||
+      (preDialogueSig.isDirectFactualQuestion && !asksForMediaExplicitly);
+
+    if (propRes.handled && !turnSignals.isComplexMultiIntent && !blockShortCircuit) {
       replyText = propRes.replyText;
       responseAttachments = propRes.attachments;
       providerName = "deterministic-property-retrieval";
@@ -495,7 +530,7 @@ export async function handleD1ChatRequest(params: {
     } else if (
       propRes.handled &&
       propRes.attachments.some((a) => a.type !== "property_card") &&
-      !detectDialogueSignals({ userMessage, memory: { ...(lead.propertyMemory || {}), recentPropertyIds: [], displayedPropertyCardIds: [], displayedMediaIds: [], rejectedPropertyIds: [], buyerScopes: {}, statedRequirements: [], preferredLocations: [], preferredPropertyTypes: [], amenities: [], objections: [], statedPreferences: [], inferredPreferences: [], preferenceUpdates: [], questionsAsked: [], unansweredQuestions: [], declinedTopics: [], confirmedPriorities: [], inferredPriorities: [], decisionCriteria: [], unresolvedObjections: [], recentDialogueActions: [], customerLedMode: false } }).isNegativeFeedbackWithAlternative
+      !blockShortCircuit
     ) {
       replyText = propRes.replyText;
       responseAttachments = propRes.attachments;

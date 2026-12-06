@@ -470,6 +470,32 @@ export function buildProactiveDeterministicReply(params: {
     };
   }
 
+  if (plan.directAnswerRequired && currentProperty) {
+    const lowerMsg = params.userMessage.toLowerCase();
+    const facts: string[] = [];
+    if (/\b(bedroom|bedrooms|bed|beds|kamr[ey])\b/i.test(lowerMsg) && currentProperty.bedrooms !== null) {
+      facts.push(`**${currentProperty.bedrooms} bedrooms**`);
+    }
+    if (/\b(bathroom|bathrooms|bath|baths)\b/i.test(lowerMsg) && currentProperty.bathrooms !== null) {
+      facts.push(`**${currentProperty.bathrooms} bathrooms**`);
+    }
+    if (/\b(price|cost|how much|qeemat)\b/i.test(lowerMsg) && currentProperty.price !== null) {
+      facts.push(`**${currentProperty.currency} ${Number(currentProperty.price).toLocaleString()}**`);
+    }
+    if (/\b(where|location|address)\b/i.test(lowerMsg) && currentProperty.location) {
+      facts.push(`located in **${currentProperty.location}**`);
+    }
+    if (/\b(size|area|sq\s*ft)\b/i.test(lowerMsg) && currentProperty.areaSqft !== null) {
+      facts.push(`**${Number(currentProperty.areaSqft).toLocaleString()} sq ft**`);
+    }
+    if (facts.length > 0) {
+      return {
+        handled: true,
+        text: `**${currentProperty.name}** has ${facts.join(", ")}.${plan.followUpAllowed && plan.proposedFollowUpQuestion ? ` ${plan.proposedFollowUpQuestion}` : ""}`,
+      };
+    }
+  }
+
   if (plan.contradictions.length > 0) {
     const c = plan.contradictions[0];
     if (c.kind === "budget_vs_target_property" && currentProperty) {
