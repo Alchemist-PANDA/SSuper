@@ -55,6 +55,7 @@ import {
   PersonaConfigSchema,
 } from "./persona_studio";
 import { QaService } from "./qa_service";
+import { APP_VERSION, RELEASE_PUBLIC_KEY_PEM, RELEASE_REPO } from "./release_public_key";
 
 const UNIVERSAL_SAFETY_CONSTRAINTS = `
 CONDUCT AND SAFETY:
@@ -2325,6 +2326,76 @@ export default {
             return Response.json({ published: publishedRes, draft: draftRes }, { headers: corsHeaders });
           }
         }
+      }
+
+      // Update Center status route: GET /api/admin/updates/status
+      if (url.pathname === "/api/admin/updates/status" && request.method === "GET") {
+        const installedVersion = ((env as unknown as Record<string, unknown>).APP_VERSION as string) || APP_VERSION;
+        const installedCommit = ((env as unknown as Record<string, unknown>).APP_COMMIT as string) || "production";
+        const channel = ((env as unknown as Record<string, unknown>).RELEASE_CHANNEL as string) || "stable";
+        const updatePolicy = ((env as unknown as Record<string, unknown>).UPDATE_POLICY as string) || "stable_manual";
+        const base =
+          channel === "beta"
+            ? `https://github.com/${RELEASE_REPO}/releases/download/beta`
+            : `https://github.com/${RELEASE_REPO}/releases/latest/download`;
+
+        let latest: Record<string, unknown> | null = null;
+        let signatureVerified = false;
+        let updateAvailable = false;
+
+        try {
+          const [mRes, sRes] = await Promise.all([
+            fetch(`${base}/release-manifest.json`),
+            fetch(`${base}/release-manifest.sig`),
+          ]);
+          if (mRes.ok) {
+            const mText = await mRes.text();
+            latest = JSON.parse(mText) as Record<string, unknown>;
+            if (sRes.ok) {
+              const sigB64 = (await sRes.text()).trim();
+              const pemBody = RELEASE_PUBLIC_KEY_PEM
+                .replace("-----BEGIN PUBLIC KEY-----", "")
+                .replace("-----END PUBLIC KEY-----", "")
+                .replace(/\s+/g, "");
+              const spkiBytes = Uint8Array.from(atob(pemBody), (c) => c.charCodeAt(0));
+              const sigBytes = Uint8Array.from(atob(sigB64), (c) => c.charCodeAt(0));
+              const key = await crypto.subtle.importKey("spki", spkiBytes, { name: "Ed25519" }, false, ["verify"]);
+              signatureVerified = await crypto.subtle.verify(
+                "Ed25519",
+                key,
+                sigBytes,
+                new TextEncoder().encode(mText),
+              );
+            }
+            const toParts = (v: string) =>
+              v.replace(/^v/, "").split("-")[0].split(".").map((n) => Number(n) || 0);
+            const a = toParts(String(latest.version || "0.0.0"));
+            const b = toParts(installedVersion);
+            for (let i = 0; i < 3; i++) {
+              if ((a[i] || 0) !== (b[i] || 0)) {
+                updateAvailable = (a[i] || 0) > (b[i] || 0);
+                break;
+              }
+            }
+          }
+        } catch {
+          // Non-fatal if offline or no release published yet
+        }
+
+        return Response.json(
+          {
+            installedVersion,
+            installedCommit,
+            channel,
+            updatePolicy,
+            repo: RELEASE_REPO,
+            latest,
+            signatureVerified,
+            updateAvailable,
+            checkedAt: new Date().toISOString(),
+          },
+          { headers: corsHeaders },
+        );
       }
 
       // QA Dashboard routes: /api/admin/qa(/*)

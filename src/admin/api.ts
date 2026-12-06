@@ -765,4 +765,8 @@ export const adminApi = {
       body: JSON.stringify(payload),
     });
   },
+
+  getUpdateStatus(): Promise<Record<string, unknown>> {
+    return adminFetch("/api/admin/updates/status");
+  },
 };

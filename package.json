@@ -2,6 +2,9 @@
   "name": "agent-starter",
   "version": "1.0.0",
   "private": true,
+  "bin": {
+    "ai10": "./bin/ai10.mjs"
+  },
   "description": "Starter template for building AI chat agents on Cloudflare",
   "keywords": [
     "agents",

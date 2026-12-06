@@ -1,0 +1,40 @@
+name: AI-10-Business Customer Cloud Auto-Updater
+
+# Customer-controlled automatic cloud updates (runs even when your PC is switched off).
+# Required repository secrets in YOUR private repository:
+#   CLOUDFLARE_API_TOKEN  (scoped to Workers, D1, R2)
+#   CLOUDFLARE_ACCOUNT_ID
+# Optional repository variables:
+#   AI10_CHANNEL          (stable | beta, default: stable)
+#   AI10_CONFIG_FILE      (default: wrangler.customer.jsonc)
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  cloud-update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout customer installation config
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check & apply verified release update
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AI10_CHANNEL: ${{ vars.AI10_CHANNEL || 'stable' }}
+          AI10_CONFIG_FILE: ${{ vars.AI10_CONFIG_FILE || 'wrangler.customer.jsonc' }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets are required."
+            exit 1
+          fi
+          curl -fsSL https://github.com/Alchemist-PANDA/SSuper/releases/latest/download/install.sh -o /tmp/ai10-install.sh
+          bash /tmp/ai10-install.sh update-cloud

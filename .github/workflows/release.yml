@@ -1,0 +1,90 @@
+name: AI-10-Business Signed Release Pipeline
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic version (e.g. 1.0.0 or 1.1.0-beta.1)"
+        required: true
+        type: string
+      channel:
+        description: "Release channel"
+        required: true
+        default: "stable"
+        type: choice
+        options:
+          - stable
+          - beta
+      release_notes:
+        description: "Release notes summary"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run lint
+        run: npm run lint
+
+      - name: Run regression & multi-tenant security tests
+        run: |
+          npm test
+          npm run test:multi
+          node --import ./tests/register.mjs --test tests/persona_and_presentation.test.mjs tests/openrouter_routing.test.mjs tests/property_media_library.test.mjs tests/scenarios_a_to_m.test.mjs
+
+      - name: Build production Worker & frontend bundles
+        run: |
+          npm run build
+          rm -rf public/assets
+          cp -R dist/client/* public/
+
+      - name: Build, scan, checksum & sign release package
+        env:
+          AI10_RELEASE_SIGNING_KEY: ${{ secrets.AI10_RELEASE_SIGNING_KEY }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          RAW_VER="${{ inputs.version || github.ref_name }}"
+          CLEAN_VER="${RAW_VER#v}"
+          CHANNEL="${{ inputs.channel }}"
+          if [ -z "$CHANNEL" ]; then
+            if [[ "$CLEAN_VER" == *-* ]]; then CHANNEL="beta"; else CHANNEL="stable"; fi
+          fi
+          export RELEASE_VERSION="$CLEAN_VER"
+          export RELEASE_CHANNEL="$CHANNEL"
+          export RELEASE_NOTES="${{ inputs.release_notes }}"
+          node scripts/build_release_package.mjs "$CLEAN_VER"
+
+      - name: Publish GitHub Release (Stable or Beta)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
+          name: AI-10-Business ${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
+          prerelease: ${{ inputs.channel == 'beta' || contains(github.ref_name, '-') }}
+          make_latest: ${{ inputs.channel != 'beta' && !contains(github.ref_name, '-') }}
+          files: |
+            dist/release-artifacts/ai10-business-*.tar.gz
+            dist/release-artifacts/ai10-business-*.tar.gz.sha256
+            dist/release-artifacts/release-manifest.json
+            dist/release-artifacts/release-manifest.sig
+            dist/release-artifacts/install.ps1
+            dist/release-artifacts/install.sh
